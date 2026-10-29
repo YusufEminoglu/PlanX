@@ -620,8 +620,13 @@ def debris_extent(
     """Debris radius and the three volume/mass quantities per building.
 
     ``debris_factor`` (k) is the fraction of building height thrown
-    horizontally onto surrounding ground (Goretti & Sarli, 2006) for a
-    total collapse. ``solid_volume_ratio`` is the fraction of the gross
+    horizontally onto surrounding ground for a total collapse. Published
+    coefficients bracket roughly 0.15-0.67: 0.15-0.5 falling with height,
+    simulated envelope 0.57 (Wang et al., 2020, doi:10.1155/2020/7034517);
+    1/2-2/3 of height in China's GB/T 51327 (Zheng et al., 2025,
+    doi:10.3390/buildings15091481). Goretti & Sarli (2006) give a
+    probabilistic road-blockage framework, not a k-times-height rule, and
+    are not the source of k. ``solid_volume_ratio`` is the fraction of the gross
     building volume that is material rather than void. ``state_factor`` is
     the released-material fraction for the building's damage state: it
     scales the radius, the volume and the mass linearly, so a building that
