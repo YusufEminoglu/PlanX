@@ -30,6 +30,8 @@ latitude rather than at the origin - see TRAPS 5.2.
 """
 from __future__ import annotations
 
+import math
+
 from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransformContext,
@@ -126,7 +128,17 @@ class GroundUnits:
         cent per 100 km at 41 N, well inside a screening tool's honesty budget
         and stated here so nobody has to rediscover it.
         """
-        if extent is None or extent.isNull() or extent.isEmpty():
+        # A single east-west street has a zero-height extent and a single point
+        # a zero-size one; both still have a centre, and the reference segment
+        # below is at least one unit long, so only a missing extent is refused.
+        # (QgsRectangle.isEmpty() is true for any zero-width or zero-height
+        # box, which used to reject a perfectly valid one-line network.)
+        if (extent is None or extent.isNull()
+                or not all(math.isfinite(v) for v in (
+                    extent.xMinimum(), extent.yMinimum(),
+                    extent.xMaximum(), extent.yMaximum()))
+                or extent.xMaximum() < extent.xMinimum()
+                or extent.yMaximum() < extent.yMinimum()):
             raise QgsProcessingException(
                 "The layer has no extent, so its coordinate units cannot be "
                 "converted to ground metres.")

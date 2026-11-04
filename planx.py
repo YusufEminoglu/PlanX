@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """PlanX - Urban Analytics Studio: plugin shell.
 
-Registers the Processing provider and a lightweight "PlanX Studio" dock
-that browses and launches the toolset. All analytics live in Processing
-algorithms (see `algorithms/`), all math lives in `engine/`.
+Registers the Processing provider, the "PlanX Studio" dock that browses and
+launches the toolset, and the "PlanX Dashboard" dock with the plan score
+cards. All analytics live in Processing algorithms (see `algorithms/`), all
+math lives in `engine/`.
 """
 from __future__ import annotations
 
@@ -17,15 +18,17 @@ from qgis.core import QgsApplication
 from .provider import PlanXProvider
 
 PLUGIN_DIR = os.path.dirname(__file__)
+MENU = "&PlanX"
 
 
 class PlanX:
-    """Plugin entry: Processing provider + one-click Studio toolbar dock."""
+    """Plugin entry: Processing provider + Studio and Dashboard docks."""
 
     def __init__(self, iface):
         self.iface = iface
         self.provider = None
         self.dock = None
+        self.dashboard = None
         self.actions = []
 
     # ------------------------------------------------------------------ #
@@ -34,48 +37,89 @@ class PlanX:
             self.provider = PlanXProvider()
             QgsApplication.processingRegistry().addProvider(self.provider)
 
+    def _action(self, icon_name, text, tip, slot, toolbar=False):
+        icon = QIcon(os.path.join(PLUGIN_DIR, "icons", icon_name)) if icon_name else QIcon()
+        action = QAction(icon, text, self.iface.mainWindow())
+        action.setObjectName("planx_" + "".join(ch for ch in text.lower() if ch.isalnum()))
+        action.setToolTip(tip)
+        action.triggered.connect(slot)
+        if toolbar:
+            self.iface.addToolBarIcon(action)
+        self.iface.addPluginToMenu(MENU, action)
+        self.actions.append(action)
+        return action
+
     def initGui(self):
         self.initProcessing()
+        self._action("icon.png", "PlanX Studio", "Open the PlanX Studio tool panel",
+                     self.open_dock, toolbar=True)
+        self._action(self._dashboard_icon(), "PlanX Dashboard",
+                     "Open the PlanX Dashboard: plan score cards and the HTML report",
+                     self.open_dashboard, toolbar=True)
+        self._action(None, "★ Rate PlanX on GeoPhilo...", "Rate PlanX and leave feedback on GeoPhilo",
+                     self.open_rating)
 
-        icon = QIcon(os.path.join(PLUGIN_DIR, "icons", "icon.png"))
-        action = QAction(icon, "PlanX Studio", self.iface.mainWindow())
-        action.setToolTip("Open the PlanX Urban Analytics Studio panel")
-        action.triggered.connect(self.open_dock)
-        self.iface.addToolBarIcon(action)
-        self.iface.addPluginToMenu("&PlanX", action)
-        self.actions.append(action)
-
-        rate_action = QAction("★ Rate PlanX on GeoPhilo...", self.iface.mainWindow())
-        rate_action.setToolTip("Submit rating & verified feedback on GeoPhilo")
-        rate_action.triggered.connect(
-            lambda: QDesktopServices.openUrl(QUrl("https://geophilo.com/feedback/?plugin=planx&v=4.11.0"))
-        )
-        self.iface.addPluginToMenu("&PlanX", rate_action)
-        self.actions.append(rate_action)
+    @staticmethod
+    def _dashboard_icon():
+        for name in ("tool_performancereport.png", "tool_dashboard.png"):
+            if os.path.exists(os.path.join(PLUGIN_DIR, "icons", name)):
+                return name
+        return "icon.png"
 
     def unload(self):
         for action in self.actions:
             self.iface.removeToolBarIcon(action)
-            self.iface.removePluginMenu("&PlanX", action)
+            self.iface.removePluginMenu(MENU, action)
+            action.setParent(None)
+            action.deleteLater()
         self.actions = []
-        if self.dock is not None:
-            self.iface.removeDockWidget(self.dock)
-            self.dock.deleteLater()
-            self.dock = None
+        for attr in ("dashboard", "dock"):
+            dock = getattr(self, attr)
+            if dock is None:
+                continue
+            teardown = getattr(dock, "teardown", None)
+            if teardown is not None:
+                teardown()
+            self.iface.removeDockWidget(dock)
+            dock.setParent(None)
+            dock.deleteLater()
+            setattr(self, attr, None)
         if self.provider is not None:
             QgsApplication.processingRegistry().removeProvider(self.provider)
             self.provider = None
 
     # ------------------------------------------------------------------ #
+    @staticmethod
+    def open_rating():
+        from .studio_dock import rate_url
+        QDesktopServices.openUrl(QUrl(rate_url()))
+
+    @staticmethod
+    def _raise(dock):
+        dock.show()
+        dock.raise_()
+        dock.activateWindow()
+
     def open_dock(self):
         if self.dock is None:
             try:
                 from .studio_dock import PlanXStudioDock
-                self.dock = PlanXStudioDock(self.iface)
+                self.dock = PlanXStudioDock(self.iface, open_dashboard=self.open_dashboard)
                 self.iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock)
             except Exception as exc:  # never break the plugin over the dock
                 self.iface.messageBar().pushWarning("PlanX", f"Studio panel unavailable: {exc}")
                 return
-        self.dock.show()
-        self.dock.raise_()
-        self.dock.activateWindow()
+        self._raise(self.dock)
+
+    def open_dashboard(self):
+        if self.dashboard is None:
+            try:
+                from .dashboard_dock import PlanXDashboardDock
+                self.dashboard = PlanXDashboardDock(self.iface)
+                self.iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dashboard)
+                if self.dock is not None:
+                    self.iface.mainWindow().tabifyDockWidget(self.dock, self.dashboard)
+            except Exception as exc:  # never break the plugin over the dock
+                self.iface.messageBar().pushWarning("PlanX", f"Dashboard unavailable: {exc}")
+                return
+        self._raise(self.dashboard)

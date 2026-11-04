@@ -2,6 +2,8 @@
 """Gravity Model algorithm wrapper."""
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from qgis.core import (
@@ -15,6 +17,8 @@ from qgis.core import (
     QgsProcessingParameterFeatureSource,
     QgsProcessingParameterField,
     QgsProcessingParameterNumber,
+    QgsProcessingOutputBoolean,
+    QgsProcessingOutputNumber,
     QgsWkbTypes,
 )
 
@@ -38,6 +42,10 @@ class GravityModelAlgorithm(PlanXAlgorithm):
     TARGET_COST = "TARGET_COST"
     OUTPUT = "OUTPUT"
     LINES = "LINES"
+    CONVERGED = "CONVERGED"
+    ITERATIONS = "ITERATIONS"
+    MAX_ERROR = "MAX_ERROR"
+    UNDISTRIBUTED_TRIPS = "UNDISTRIBUTED_TRIPS"
 
     KINDS = ["Exponential", "Power"]
 
@@ -61,6 +69,11 @@ class GravityModelAlgorithm(PlanXAlgorithm):
             "for so that the modelled mean interzonal cost matches it; the beta "
             "parameter is then ignored. 0 = no calibration. Zone pairs with no "
             "network path exchange no trips.\n\n"
+            "Warnings, not silence: zones whose productions or attractions are "
+            "NULL are counted and left out; trips the model cannot place (a "
+            "zone cut off from every attraction) and a balancing run that does "
+            "not converge are reported in the log and in the run's outputs "
+            "(CONVERGED, ITERATIONS, MAX_ERROR, UNDISTRIBUTED_TRIPS).\n\n"
             "How to read the results\n"
             "- Each flow value is 'trips from i to j' implied by the "
             "land-use pattern and travel costs. Style the desire lines "
@@ -124,6 +137,14 @@ class GravityModelAlgorithm(PlanXAlgorithm):
         self.addParameter(QgsProcessingParameterFeatureSink(
             self.LINES, self.tr("Desire lines"), optional=True,
             createByDefault=False))
+        self.addOutput(QgsProcessingOutputBoolean(
+            self.CONVERGED, self.tr("Balancing converged")))
+        self.addOutput(QgsProcessingOutputNumber(
+            self.ITERATIONS, self.tr("Balancing iterations")))
+        self.addOutput(QgsProcessingOutputNumber(
+            self.MAX_ERROR, self.tr("Final balancing error (trips)")))
+        self.addOutput(QgsProcessingOutputNumber(
+            self.UNDISTRIBUTED_TRIPS, self.tr("Productions not distributed (trips)")))
 
     def processAlgorithm(self, parameters, context, feedback):
         zones = self.parameterAsSource(parameters, self.ZONES, context)
@@ -153,24 +174,36 @@ class GravityModelAlgorithm(PlanXAlgorithm):
         prod_idx = zones.fields().lookupField(prod_f)
         attr_idx = zones.fields().lookupField(attr_f)
 
+        def number(value):
+            if value is None:
+                return None
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                return None
+            return value if math.isfinite(value) else None
+
         o_ids = []
         P = []
         A = []
+        skipped = 0
         for f in o_feats:
             o_ids.append(str(f.attributes()[oid_idx]))
-            try:
-                p = float(f.attributes()[prod_idx] or 0.0)
-            except (TypeError, ValueError):
-                p = 0.0
-            try:
-                a = float(f.attributes()[attr_idx] or 0.0)
-            except (TypeError, ValueError):
-                a = 0.0
-            P.append(p)
-            A.append(a)
+            p = number(f.attributes()[prod_idx])
+            a = number(f.attributes()[attr_idx])
+            if p is None or a is None:
+                skipped += 1
+            P.append(0.0 if p is None else p)
+            A.append(0.0 if a is None else a)
+        if skipped:
+            feedback.pushWarning(self.tr(
+                f"{skipped} of {len(o_feats)} zone(s) have a NULL, NaN or non-numeric "
+                "production or attraction: the missing value is left out of the model "
+                "(no trips to or from it), not estimated."))
 
         cost_matrix = paths.many_to_many(graph.indptr, graph.adj_node, graph.adj_cost,
                                          graph.num_nodes, o_nodes, cancel=feedback.isCanceled)
+        self.check_cancel(feedback)
         cost_matrix = cost_matrix[:, o_nodes]
         n_unreachable = int((~np.isfinite(cost_matrix)).sum())
         if n_unreachable:
@@ -193,12 +226,37 @@ class GravityModelAlgorithm(PlanXAlgorithm):
                     f"closest reachable mean is {achieved:.4g} (beta = {beta:.6g}). "
                     "Check that the target is in the network's cost units."))
 
-        T, iterations, error = demand.gravity(
+        self.check_cancel(feedback)
+        gravity_result = demand.gravity(
             P_arr, A_arr, cost_matrix, beta, kind, max_iter, tol
         )
+        T, iterations, error = gravity_result[0], gravity_result[1], gravity_result[2]
+        T = np.nan_to_num(np.asarray(T, dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+        error = float(error)
+        converged = bool(gravity_result[3]) if len(gravity_result) > 3 else (
+            math.isfinite(error) and error < tol)
 
         feedback.pushInfo(self.tr(
             f"Gravity balancing: {iterations} iterations, max error: {error:.6f}"))
+        # Productions the model could not place anywhere: a zone whose only
+        # reachable destinations attract nothing keeps its trips off the table.
+        produced = float(P_arr.sum())
+        row_gap = np.maximum(P_arr - T.sum(axis=1), 0.0)
+        undistributed = float(row_gap.sum())
+        stranded = int((row_gap > max(tol, 1e-9 * max(produced, 1.0))).sum())
+        if undistributed > max(tol, 1e-6 * max(produced, 1.0)):
+            feedback.pushWarning(self.tr(
+                f"{undistributed:,.1f} of {produced:,.1f} trips ({undistributed / produced:.1%}) "
+                f"were not distributed: {stranded} zone(s) cannot reach enough "
+                "attractions over the network (island zones or zero attractions). "
+                "Connect the network or check the zone inputs; the OD table covers "
+                "only the distributed trips."))
+        if not converged:
+            feedback.pushWarning(self.tr(
+                f"The gravity balancing did not converge: after {iterations} iterations "
+                f"the row/column totals are still off by up to {error:.4g} trips "
+                f"(tolerance {tol:g}). Raise the iteration limit, or check for island "
+                "zones and zero productions/attractions; the flows are not balanced."))
         total_trips = float(T.sum())
         if total_trips > 0:
             intrazonal = float(np.trace(T)) / total_trips
@@ -257,12 +315,15 @@ class GravityModelAlgorithm(PlanXAlgorithm):
                     ]))
                     line_sink.addFeature(lf, QgsFeatureSink.Flag.FastInsert)
 
+        self.check_cancel(feedback)
         flat_flows.sort(key=lambda x: x[0], reverse=True)
         feedback.pushInfo(self.tr("Top 10 travel demand flows:"))
         for rank, (flow, o_id, d_id, c, _, _) in enumerate(flat_flows[:10], 1):
             feedback.pushInfo(self.tr(f"  {rank}. {o_id} -> {d_id}: flow={flow:.2f}, cost={c:.2f}"))
 
-        results = {self.OUTPUT: dest_matrix}
+        results = {self.OUTPUT: dest_matrix, self.CONVERGED: converged,
+                   self.ITERATIONS: int(iterations), self.MAX_ERROR: error,
+                   self.UNDISTRIBUTED_TRIPS: undistributed}
         if line_dest is not None:
             results[self.LINES] = line_dest
         return results

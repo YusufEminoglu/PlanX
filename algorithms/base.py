@@ -2,14 +2,19 @@
 """Shared base class and helpers for PlanX Processing algorithms."""
 from __future__ import annotations
 
+import contextlib
+import functools
 import json
+import math
 import os
+import re
 
 import numpy as np
 
 from qgis.PyQt.QtCore import QCoreApplication, QVariant
 from qgis.PyQt.QtGui import QColor, QIcon
 from qgis.core import (
+    QgsCategorizedSymbolRenderer,
     QgsCoordinateTransform,
     QgsField,
     QgsFields,
@@ -19,6 +24,7 @@ from qgis.core import (
     QgsProcessingLayerPostProcessorInterface,
     QgsProject,
     QgsGraduatedSymbolRenderer,
+    QgsRendererCategory,
     QgsRendererRange,
     QgsSymbol,
 )
@@ -39,17 +45,20 @@ class _DeferredDecoration(QgsProcessingLayerPostProcessorInterface):
     algorithm raises, which silently skipped the whole decoration.
     """
 
-    def __init__(self, algorithm_id, audit, render_field):
+    def __init__(self, algorithm_id, audit, render_field, aliases=None, directions=None):
         super().__init__()
         self._algorithm_id = algorithm_id
         self._audit = audit
         self._render_field = render_field
+        self._aliases = dict(aliases or {})
+        self._directions = dict(directions or {})
 
     def postProcessLayer(self, layer, context, feedback):
         if layer is None:
             return
         try:
-            decorate_result_layer(layer, self._algorithm_id, self._audit, self._render_field)
+            decorate_result_layer(layer, self._algorithm_id, self._audit, self._render_field,
+                                  self._aliases, self._directions)
         except Exception as exc:  # noqa: BLE001 - styling must never fail a finished run
             if feedback is not None:
                 feedback.reportError(f"Could not style the loaded output: {exc}", False)
@@ -85,7 +94,133 @@ GROUP_DEMAND = ("Travel Demand", "demand")
 GROUP_SEISMIC = ("Seismic Risk", "seismic")
 
 
-def decorate_result_layer(layer, algorithm_id, audit, render_field=None):
+#: Message of the exception every PlanX tool raises when the user cancels.
+CANCELLED_MESSAGE = ("Cancelled by the user - the run stopped before it finished, "
+                     "so no result was produced.")
+
+# --------------------------------------------------------------------------- #
+# Readable field names
+# --------------------------------------------------------------------------- #
+#: Field-name patterns whose meaning is the same in every tool that writes them.
+#: The radius suffix of the space syntax measures is carried into the label.
+_ALIAS_PATTERNS = (
+    (re.compile(r"^NAIN_(.+)$"), "Normalised angular integration (radius {})"),
+    (re.compile(r"^NACH_(.+)$"), "Normalised angular choice (radius {})"),
+    (re.compile(r"^CH_(.+)$"), "Angular choice (radius {})"),
+    (re.compile(r"^TD_(.+)$"), "Angular total depth (radius {})"),
+    (re.compile(r"^MD_(.+)$"), "Angular mean depth (radius {})"),
+    (re.compile(r"^NC_(.+)$"), "Node count (radius {})"),
+    (re.compile(r"^reach_(\d+)min$"), "Categories reached within {} min"),
+)
+
+#: Output fields shared by several tools, named once.
+COMMON_ALIASES = {
+    "connectivity": "Connectivity (segments met)",
+    "walk_score": "Walk score (0-100, higher is better)",
+    "score": "Access score (0-100, higher is better)",
+    "n_reach": "Categories reached",
+    "gravity": "Gravity access (0-100)",
+    "mean_min": "Mean minutes to a category",
+    "len_m": "Length (m)",
+    "band": "Band (break reached)",
+    "cost_from": "Band starts at",
+    "break": "Break",
+    "pedshed": "Pedshed ratio (network / circle area)",
+    "street_len": "Street length reached",
+    "circle_area": "Circle area",
+    "net_area": "Catchment area",
+    "production": "Trip productions",
+    "attraction": "Trip attractions",
+    "origin_id": "Origin zone",
+    "dest_id": "Destination zone",
+    "flow": "Trips",
+    "ptal": "PTAL band",
+    "ptal_ai": "PTAL accessibility index",
+    "ptal_rank": "PTAL band rank (higher is better)",
+}
+
+_UNIT_SUFFIXES = (("_m2", "(m²)"), ("_km2", "(km²)"), ("_pct", "(%)"),
+                  ("_min", "(min)"), ("_km", "(km)"), ("_m", "(m)"))
+
+
+def readable_alias(name, aliases=None):
+    """The label a planner reads for output field ``name``."""
+    if aliases and name in aliases:
+        return aliases[name]
+    if name in COMMON_ALIASES:
+        return COMMON_ALIASES[name]
+    for pattern, label in _ALIAS_PATTERNS:
+        match = pattern.match(name)
+        if match:
+            return label.format(match.group(1))
+    stem, unit = name, ""
+    for suffix, text in _UNIT_SUFFIXES:
+        if stem.lower().endswith(suffix) and len(stem) > len(suffix):
+            stem, unit = stem[: -len(suffix)], " " + text
+            break
+    words = stem.replace("_", " ").strip()
+    return (words[:1].upper() + words[1:] if words else name) + unit
+
+
+# --------------------------------------------------------------------------- #
+# Default legend: which way is good
+# --------------------------------------------------------------------------- #
+#: Five-class ramps. "better": low values are the bad end (red), high the good
+#: end (green). "worse" is its mirror. "neutral" is the depthmapX / space syntax
+#: blue-to-red intensity ramp for quantities that are neither good nor bad.
+#: Both end classes are dark enough to read on a white map (contrast >= 3:1).
+RAMPS = {
+    "better": ("#c0392b", "#e67e22", "#f1c40f", "#7cb342", "#1e7d3a"),
+    "worse": ("#1e7d3a", "#7cb342", "#f1c40f", "#e67e22", "#c0392b"),
+    "neutral": ("#2b5fad", "#4fa3c7", "#f2c94c", "#f08a3c", "#c8211f"),
+}
+
+#: Name tokens, checked in this order: intensity measures first (an integration
+#: value is not a "score" however high), then harm, then benefit.
+_NEUTRAL_TOKENS = ("nain", "nach", "choice", "integr", "centrality", "betweenness",
+                   "closeness", "connectivity")
+_WORSE_TOKENS = ("risk", "stress", "prob", "deficit", "shortfall", "noise", "loss",
+                 "damage", "debris", "casualt", "cas_", "exposure", "hazard", "pga",
+                 "disp", "vc_", "delay", "unserved", "critical", "cost", "_min",
+                 "minutes", "travel_time", "emission", "pm25", "no2", "heat", "flood",
+                 "slope", "gap")
+_BETTER_TOKENS = ("score", "access", "acc_", "coverage", "comfort", "pedshed", "ptal",
+                  "reach", "adequa", "served", "green", "walk")
+
+
+def field_direction(name, overrides=None):
+    """'better', 'worse' or 'neutral' for output field ``name``."""
+    if overrides:
+        for key, value in overrides.items():
+            if key.lower() == name.lower():
+                return value
+    low = name.lower()
+    for tokens, direction in ((_NEUTRAL_TOKENS, "neutral"), (_WORSE_TOKENS, "worse"),
+                              (_BETTER_TOKENS, "better")):
+        if any(token in low for token in tokens):
+            return direction
+    return "neutral"
+
+
+#: Fields drawn as ordered categories (one colour per value) rather than
+#: quantile classes: a service-area band is a step, not a continuum.
+CATEGORICAL_FIELDS = ("band", "break")
+
+
+def _ramp_colour(ramp, position):
+    """Colour at ``position`` in [0, 1] along a ramp, linearly interpolated."""
+    position = min(max(float(position), 0.0), 1.0) * (len(ramp) - 1)
+    lo = int(math.floor(position))
+    hi = min(lo + 1, len(ramp) - 1)
+    t = position - lo
+    a, b = QColor(ramp[lo]), QColor(ramp[hi])
+    return QColor(int(round(a.red() + (b.red() - a.red()) * t)),
+                  int(round(a.green() + (b.green() - a.green()) * t)),
+                  int(round(a.blue() + (b.blue() - a.blue()) * t)))
+
+
+def decorate_result_layer(layer, algorithm_id, audit, render_field=None, aliases=None,
+                          directions=None):
     """Provenance properties, readable field aliases and the default renderer."""
     if audit:
         layer.setCustomProperty("planx/algorithm_id", algorithm_id)
@@ -93,12 +228,9 @@ def decorate_result_layer(layer, algorithm_id, audit, render_field=None):
         layer.setCustomProperty("planx/provenance_json", json.dumps(audit, ensure_ascii=False, sort_keys=True))
     fields = layer.fields() if hasattr(layer, "fields") else []
     for index, field in enumerate(fields):
-        label = field.name().replace("_", " ").strip().title()
-        try:
-            layer.setFieldAlias(index, label)
-        except (AttributeError, TypeError):
-            pass
-    PlanXAlgorithm._apply_default_renderer(layer, fields, render_field)
+        with contextlib.suppress(AttributeError, TypeError):
+            layer.setFieldAlias(index, readable_alias(field.name(), aliases))
+    PlanXAlgorithm._apply_default_renderer(layer, fields, render_field, directions)
 
 
 class PlanXAlgorithm(QgsProcessingAlgorithm):
@@ -116,10 +248,63 @@ class PlanXAlgorithm(QgsProcessingAlgorithm):
     #: substring search would put the heuristic's vocabulary into the data.
     RENDER_FIELD = None
 
+    #: Optional {output field: "better" | "worse" | "neutral"} - which way is
+    #: good for a field where the name-token default in field_direction()
+    #: would read it wrongly. Drives the colour ramp of the default legend.
+    FIELD_DIRECTIONS = None
+
+    #: Optional {output field: readable label}; overrides COMMON_ALIASES.
+    FIELD_ALIASES = None
+
     def __init__(self):
         super().__init__()
         self._planx_existing_layers = set()
         self._planx_audit = None
+        #: Set by a run that knows its render field or labels only once it has
+        #: read its parameters (space syntax radii, access-score layer names).
+        self._planx_render_field = None
+        self._planx_aliases = {}
+
+    def __init_subclass__(cls, **kwargs):
+        """Make a cancelled run fail instead of returning a partial layer.
+
+        Most tools stop their loops with ``if feedback.isCanceled(): break``
+        and then write whatever was computed - a half-filled layer that reads
+        exactly like a result. Every subclass's processAlgorithm is wrapped
+        once here so that, whatever the loop does, a run whose feedback is
+        cancelled ends in QgsProcessingException (also when the partial state
+        made the code fail some other way first).
+        """
+        super().__init_subclass__(**kwargs)
+        original = cls.__dict__.get("processAlgorithm")
+        if original is None or getattr(original, "_planx_cancel_guard", False):
+            return
+
+        @functools.wraps(original)
+        def guarded(self, parameters, context, feedback):
+            try:
+                result = original(self, parameters, context, feedback)
+            except Exception as exc:
+                if feedback is not None and feedback.isCanceled():
+                    raise QgsProcessingException(CANCELLED_MESSAGE) from exc
+                raise
+            if feedback is not None and feedback.isCanceled():
+                raise QgsProcessingException(CANCELLED_MESSAGE)
+            return result
+
+        guarded._planx_cancel_guard = True
+        cls.processAlgorithm = guarded
+
+    @staticmethod
+    def check_cancel(feedback):
+        """Raise the standard cancel exception when ``feedback`` is cancelled."""
+        if feedback is not None and feedback.isCanceled():
+            raise QgsProcessingException(CANCELLED_MESSAGE)
+
+    def tags(self):
+        """Search words for the toolbox and the Studio dock (see _tags.py)."""
+        from ._tags import tags_for
+        return tags_for(self.name(), self.group())
 
     def tr(self, text: str) -> str:
         return QCoreApplication.translate(self.__class__.__name__, text)
@@ -197,7 +382,8 @@ class PlanXAlgorithm(QgsProcessingAlgorithm):
             if details.postProcessor() is not None:
                 continue
             processor = _DeferredDecoration(self.id(), self._planx_audit,
-                                            getattr(self, "RENDER_FIELD", None))
+                                            self._render_choice(), self._alias_map(),
+                                            getattr(self, "FIELD_DIRECTIONS", None))
             _DEFERRED_DECORATIONS.append(processor)
             details.setPostProcessor(processor)
         return {}
@@ -221,17 +407,28 @@ class PlanXAlgorithm(QgsProcessingAlgorithm):
             return ""
         return ""
 
+    def _render_choice(self):
+        return self._planx_render_field or getattr(self, "RENDER_FIELD", None)
+
+    def _alias_map(self):
+        aliases = dict(getattr(self, "FIELD_ALIASES", None) or {})
+        aliases.update(self._planx_aliases or {})
+        return aliases
+
     def _decorate_layer(self, layer):
-        decorate_result_layer(layer, self.id(), self._planx_audit, getattr(self, "RENDER_FIELD", None))
+        decorate_result_layer(layer, self.id(), self._planx_audit, self._render_choice(),
+                              self._alias_map(), getattr(self, "FIELD_DIRECTIONS", None))
 
     @staticmethod
-    def _apply_default_renderer(layer, fields, preferred_field=None):
+    def _apply_default_renderer(layer, fields, preferred_field=None, directions=None):
         if not fields or not hasattr(layer, "geometryType"):
             return
         preferred = ("score", "risk", "access", "criticality", "centrality", "coverage", "prob", "index", "cost")
         numeric = [field.name() for field in fields if field.isNumeric()]
         if preferred_field:
-            field_name = preferred_field if preferred_field in numeric else None
+            candidates = ((preferred_field,) if isinstance(preferred_field, str)
+                          else tuple(preferred_field))
+            field_name = next((name for name in candidates if name in numeric), None)
         else:
             field_name = next((name for name in reversed(numeric) if any(token in name.lower() for token in preferred)), None)
         if field_name is None:
@@ -241,9 +438,13 @@ class PlanXAlgorithm(QgsProcessingAlgorithm):
             values = sorted(float(value) for value in values)
         except (TypeError, ValueError):
             return
+        values = [value for value in values if math.isfinite(value)]
         if len(values) < 2 or values[0] == values[-1]:
             return
-        colors = ("#e8f5e9", "#a5d6a7", "#fff59d", "#ffb74d", "#d32f2f")
+        if field_name.lower() in CATEGORICAL_FIELDS:
+            PlanXAlgorithm._apply_categories(layer, field_name, values)
+            return
+        colors = RAMPS.get(field_direction(field_name, directions), RAMPS["neutral"])
         ranges = []
         for lo, hi, color in PlanXAlgorithm._quantile_classes(values, colors):
             symbol = QgsSymbol.defaultSymbol(layer.geometryType())
@@ -252,6 +453,23 @@ class PlanXAlgorithm(QgsProcessingAlgorithm):
             symbol.setColor(QColor(color))
             ranges.append(QgsRendererRange(lo, hi, symbol, f"{lo:.3g} – {hi:.3g}"))
         layer.setRenderer(QgsGraduatedSymbolRenderer(field_name, ranges))
+        layer.triggerRepaint()
+
+    @staticmethod
+    def _apply_categories(layer, field_name, values):
+        """One colour per distinct value, the nearest band darkest green."""
+        distinct = sorted(set(values))
+        if len(distinct) > 12:
+            return
+        categories = []
+        for i, value in enumerate(distinct):
+            symbol = QgsSymbol.defaultSymbol(layer.geometryType())
+            if symbol is None:
+                return
+            position = i / (len(distinct) - 1) if len(distinct) > 1 else 0.0
+            symbol.setColor(_ramp_colour(RAMPS["worse"], position))
+            categories.append(QgsRendererCategory(value, symbol, f"{value:g}"))
+        layer.setRenderer(QgsCategorizedSymbolRenderer(field_name, categories))
         layer.triggerRepaint()
 
     @staticmethod
@@ -359,7 +577,7 @@ class PlanXAlgorithm(QgsProcessingAlgorithm):
                     matches.append((int(key[len(base) + 1:]), actual))
             return max(matches, default=(0, None))[1]
 
-        def values(field_name, fallback=None, standardized=False):
+        def values(field_name, fallback=None, standardized=False, missing=0.0):
             actual = (standard_name(field_name) if standardized
                       else names.get(str(field_name).lower()))
             if not actual:
@@ -367,10 +585,12 @@ class PlanXAlgorithm(QgsProcessingAlgorithm):
             index = source.fields().lookupField(actual)
             result = []
             for feature in features:
+                raw = feature.attributes()[index]
                 try:
-                    result.append(float(feature.attributes()[index]))
+                    value = missing if raw is None else float(raw)
                 except (TypeError, ValueError):
-                    result.append(0.0)
+                    value = missing
+                result.append(value)
             return result
 
         directions = values("dir_code", standardized=True)
@@ -378,17 +598,57 @@ class PlanXAlgorithm(QgsProcessingAlgorithm):
             directions = [int(value) if value in (-1.0, 0.0, 1.0) else 0
                           for value in directions]
         if cost_field:
-            costs = values(cost_field)
+            costs = values(cost_field, missing=math.nan)
             reverse = costs
+            cost_names = (cost_field, cost_field)
         elif use_prepared_costs:
-            costs = values("cost_fwd", standardized=True)
-            reverse = values("cost_rev", standardized=True)
+            costs = values("cost_fwd", standardized=True, missing=math.nan)
+            reverse = values("cost_rev", standardized=True, missing=math.nan)
+            cost_names = (standard_name("cost_fwd"), standard_name("cost_rev"))
         else:
             costs = reverse = None
+        if costs is not None or reverse is not None:
+            cls._refuse_unusable_costs(features, costs, reverse, directions, cost_names)
         graph = graphs.build_node_graph(
             polylines, costs=costs, reverse_costs=reverse,
             directions=directions)
         return graph, polylines, features
+
+    @staticmethod
+    def _refuse_unusable_costs(features, costs, reverse, directions, cost_names):
+        """Refuse a cost column with NULL, non-numeric, zero or negative values.
+
+        The graph builder used to substitute the segment's length for such a
+        value - a length in map units dropped into a column of, say, minutes,
+        so a missing 2-minute link became a 1000-"minute" one with no word in
+        the log. A cost is only checked in the directions the segment can be
+        travelled (a one-way street needs no reverse cost).
+        """
+        bad_ids, all_ids = set(), set()
+        examples = []
+        for i, feature in enumerate(features):
+            all_ids.add(feature.id())
+            direction = directions[i] if directions is not None else 0
+            checks = []
+            if costs is not None and direction >= 0:
+                checks.append((costs[i], cost_names[0]))
+            if reverse is not None and direction <= 0:
+                checks.append((reverse[i], cost_names[1]))
+            for value, name in checks:
+                if not (math.isfinite(value) and value > 0.0):
+                    bad_ids.add(feature.id())
+                    if len(examples) < 3:
+                        examples.append(f"feature {feature.id()} ({name})")
+                    break
+        if bad_ids:
+            names = sorted({name for name in cost_names if name})
+            raise QgsProcessingException(
+                f"{len(bad_ids)} of {len(all_ids)} network features have a NULL, "
+                f"non-numeric, zero or negative value in the cost field "
+                f"{' / '.join(repr(n) for n in names)} (e.g. {', '.join(examples)}). "
+                "PlanX does not guess a cost for them - substituting the segment "
+                "length would mix map units into the cost. Fill those values (Field "
+                "Calculator) or leave the cost field empty to route by length.")
 
     @staticmethod
     def source_points(source, target_crs, transform_context):

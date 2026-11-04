@@ -299,12 +299,29 @@ class SegmentGraph:
       (midpoint-to-midpoint convention).
     * ``adj_metric`` - metric cost: half-length of each polyline
       (midpoint-to-midpoint distance), used for radius pruning.
+
+    ``indptr/adj_seg/adj_ang/adj_metric`` are the undirected view (segment to
+    segment) kept for connectivity and for callers that want it.
+
+    ``dir_indptr/dir_adj/dir_ang/dir_metric`` are the **directed segment-end**
+    view the angular analysis runs on (as depthmapX does): every segment
+    ``s`` has two states, ``2*s + e`` meaning "travelling along ``s`` towards
+    its end ``e``" (``e = 0`` the first vertex, ``1`` the last). From state
+    ``2*s + e`` the only moves are into the segments that meet ``s`` at its
+    end ``e``; entering segment ``t`` at its end ``f`` puts the walker in
+    state ``2*t + (1 - f)``, so it can only leave ``t`` by the other end. A
+    route can therefore never enter a segment and turn back out of the same
+    end - the back-tracking that made a cul-de-sac look like a through
+    route in an undirected dual graph. ``None`` when the graph was built by
+    hand without them.
     """
 
     __slots__ = ("n", "seg_len", "seg_curve", "connectivity",
-                 "indptr", "adj_seg", "adj_ang", "adj_metric")
+                 "indptr", "adj_seg", "adj_ang", "adj_metric",
+                 "dir_indptr", "dir_adj", "dir_ang", "dir_metric")
 
-    def __init__(self, n, seg_len, seg_curve, indptr, adj_seg, adj_ang, adj_metric):
+    def __init__(self, n, seg_len, seg_curve, indptr, adj_seg, adj_ang, adj_metric,
+                 dir_indptr=None, dir_adj=None, dir_ang=None, dir_metric=None):
         self.n = n
         self.seg_len = seg_len
         self.seg_curve = seg_curve
@@ -312,11 +329,19 @@ class SegmentGraph:
         self.adj_seg = adj_seg
         self.adj_ang = adj_ang
         self.adj_metric = adj_metric
+        self.dir_indptr = dir_indptr
+        self.dir_adj = dir_adj
+        self.dir_ang = dir_ang
+        self.dir_metric = dir_metric
         counts = np.zeros(n, dtype=np.int32)
         # connectivity = number of distinct neighbouring segments
         for s in range(n):
             counts[s] = len(set(adj_seg[indptr[s]:indptr[s + 1]].tolist()))
         self.connectivity = counts
+
+    @property
+    def has_directed(self) -> bool:
+        return self.dir_indptr is not None
 
 
 def _bearing(p0, p1) -> float:
@@ -342,12 +367,28 @@ def internal_curvature_deg(coords: np.ndarray) -> float:
     return total
 
 
+def _csr(src, dst, values, n):
+    """Sort parallel edge lists by source into CSR arrays."""
+    src = np.asarray(src, dtype=np.int64)
+    order = np.argsort(src, kind="stable")
+    counts = np.bincount(src, minlength=n)
+    indptr = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
+    out = [np.asarray(dst, dtype=np.int32)[order]]
+    for vals in values:
+        out.append(np.asarray(vals, dtype=np.float64)[order])
+    return (indptr,) + tuple(out)
+
+
 def build_segment_graph(polylines, tolerance: float = 0.01) -> SegmentGraph:
-    """Build the angular dual graph from a list of (k_i, 2) coordinate arrays."""
+    """Build the angular dual graph from a list of (k_i, 2) coordinate arrays.
+
+    Builds both the undirected segment adjacency and the directed
+    segment-end state graph (see :class:`SegmentGraph`).
+    """
     def node_key(pt):
         return (round(pt[0] / tolerance), round(pt[1] / tolerance))
 
-    # ends[node] -> list of (segment id, outward bearing)
+    # ends[node] -> list of (segment id, end index, outward bearing)
     ends = {}
     n = len(polylines)
     seg_len = np.empty(n, dtype=np.float64)
@@ -355,19 +396,20 @@ def build_segment_graph(polylines, tolerance: float = 0.01) -> SegmentGraph:
     for s, coords in enumerate(polylines):
         seg_len[s] = polyline_length(coords)
         seg_curve[s] = internal_curvature_deg(coords) / 90.0
-        for pt, nxt in ((coords[0], coords[1]), (coords[-1], coords[-2])):
+        for e, (pt, nxt) in enumerate(((coords[0], coords[1]), (coords[-1], coords[-2]))):
             key = node_key(pt)
-            ends.setdefault(key, []).append((s, _bearing(pt, nxt)))
+            ends.setdefault(key, []).append((s, e, _bearing(pt, nxt)))
 
     src, dst, ang, metric = [], [], [], []
+    dsrc, ddst, dang, dmetric = [], [], [], []
     for incident in ends.values():
         m = len(incident)
         if m < 2:
             continue
         for i in range(m):
-            s, bs = incident[i]
+            s, es, bs = incident[i]
             for j in range(i + 1, m):
-                t, bt = incident[j]
+                t, et, bt = incident[j]
                 if s == t:
                     continue  # self loop (closed ring) - no angular edge
                 # Travelling through the junction: arrive opposite to one
@@ -379,17 +421,14 @@ def build_segment_graph(polylines, tolerance: float = 0.01) -> SegmentGraph:
                 dst.extend((t, s))
                 ang.extend((cost_ang, cost_ang))
                 metric.extend((cost_met, cost_met))
+                # Directed: leave s by end es into t at et (then t can only
+                # be left by its other end), and the mirror move.
+                dsrc.extend((2 * s + es, 2 * t + et))
+                ddst.extend((2 * t + (1 - et), 2 * s + (1 - es)))
+                dang.extend((cost_ang, cost_ang))
+                dmetric.extend((cost_met, cost_met))
 
-    src = np.asarray(src, dtype=np.int64)
-    order = np.argsort(src, kind="stable")
-    counts = np.bincount(src, minlength=n)
-    indptr = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
-    return SegmentGraph(
-        n,
-        seg_len,
-        seg_curve,
-        indptr,
-        np.asarray(dst, dtype=np.int32)[order],
-        np.asarray(ang, dtype=np.float64)[order],
-        np.asarray(metric, dtype=np.float64)[order],
-    )
+    indptr, adj_seg, adj_ang, adj_metric = _csr(src, dst, (ang, metric), n)
+    dir_indptr, dir_adj, dir_ang, dir_metric = _csr(dsrc, ddst, (dang, dmetric), 2 * n)
+    return SegmentGraph(n, seg_len, seg_curve, indptr, adj_seg, adj_ang, adj_metric,
+                        dir_indptr, dir_adj, dir_ang, dir_metric)

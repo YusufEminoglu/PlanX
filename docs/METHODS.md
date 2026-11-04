@@ -27,6 +27,17 @@ shortest path are re-tested — an edge on none cannot change any shortest
 cost — which both prunes the work and gives `used_by` (shortest paths over
 each segment); edge removal is a CSR adjacency mask, no graph rebuild.
 
+Costs and units. A cost field is an additive per-segment cost, never a speed.
+Before 4.23.0 a NULL or zero cost silently fell back to the segment length in
+layer units; since 4.23.0 a NULL, non-numeric, zero or negative cost is
+refused (in every network tool and in Prepare Network), with the number of
+affected segments in the message. Service-area breaks, when the network is
+routed by length, are ground metres converted to the layer's units through
+its CRS (`algorithms/_units.py`); with a cost field they are in the cost's
+units. OD cost cutoffs and other parameters labelled in map units stay in map
+units. A geographic CRS is refused. A cancelled run raises instead of
+returning a partial layer.
+
 Network robustness is the demand-free counterpart. Bridges come from Tarjan's
 (1974) low-link test, iterative so a long street cannot overflow the stack, and
 keyed on the arriving *edge* so a doubled street is correctly not a bridge.
@@ -52,7 +63,28 @@ on `A + I` (plain `A` oscillates on bipartite graphs). Space syntax uses
 the segment dual graph with angular costs (turn degrees / 90; Hillier &
 Iida 2005; Turner 2001): integration = angular closeness, choice =
 angular betweenness, plus NACH `log(CH+1)/log(TD+3)` and NAIN
-`(NC+2)^1.2 / (TD+2)` per radius.
+`NC^1.2 / (TD+2)` per radius (Hillier, Yang & Turner 2012, *Journal of Space
+Syntax* 3(2)); `NC` counts the origin segment. Before 4.23.0 NAIN was computed
+as `(NC+2)^1.2 / (TD+2)`, so NAIN values from earlier versions differ.
+
+Since 4.23.0 choice is counted on directed segment ends: each segment has two
+ends, a route enters a segment at one end and must leave it at the other, and
+the turn cost is taken between the end it leaves and the end it enters next.
+On the undirected dual graph used before, a shortest path could enter a
+segment and turn back out of the same end, so a dead-end segment collected
+choice 1 instead of 0 and choice and NACH were inflated at every T or X
+junction with a straight continuation. The engine tests check the dead-end
+case (choice 0) and a 2 x 2 grid against routes enumerated by hand and by
+brute force, and check that the SciPy and pure-Python passes agree. Angular
+total depth and integration are unchanged except where the old graph created
+ties between routes. With SciPy, global analysis of 3,200 segments takes about
+7 seconds (45 before 4.23.0); a global radius on more than 5,000 segments is
+warned about as slow.
+Radii are ground metres along the network, converted to the layer's units
+through its CRS, so a layer in feet is measured in metres and EPSG:3857 is
+corrected for its scale away from the equator; a geographic CRS is refused.
+A radius that is not a number gives a plain message naming the parameter
+("400m" is read as 400).
 
 ## Urban Morphology
 
@@ -96,7 +128,14 @@ run and asserted by the runtime matrix.
 Feeds are read from the zip with the stdlib (`utf-8-sig`, times as plain
 seconds so 25:10:00 works). Service days resolve `calendar` +
 `calendar_dates`. Frequencies count departures in a window (final
-arrivals excluded); headway = window / departures. Door-to-door times
+arrivals excluded); headway = window / departures. A stop time whose arrival
+and departure are empty (a stop that is not a timepoint) is kept: since 4.23.0
+its time is interpolated linearly between the surrounding timepoints of the
+same trip, on `shape_dist_traveled` when every stop of the run carries it and
+it increases, otherwise evenly by stop count, rounded to whole seconds. Untimed
+stops before the first or after the last timepoint cannot be placed and are
+dropped. GTFS Import, stop frequencies and PTAL therefore count these stops;
+before, such rows were skipped and departures were undercounted. Door-to-door times
 run RAPTOR (Delling et al. 2012) rounds over patterns grouped by route
 and stop sequence — board the earliest catchable trip, up to N
 re-boardings; walking legs use the street network before and after
@@ -183,6 +222,19 @@ calibrated so that the modelled mean *interzonal* trip cost equals an observed
 one, by bisection on `log beta` in `[1e-8, 50]` (the mean falls monotonically
 as beta rises; an unreachable target is reported as infeasible with the
 closest mean reached).
+
+The chain runs end to end since 4.23.0: Trip Generation keeps the zone
+geometry, so its output feeds Gravity Distribution directly. A NULL, NaN or
+non-numeric population or jobs value gives a NULL production or attraction
+for that zone, not zero trips and not NaN, and the run warns with the count.
+Gravity Distribution warns when trips cannot be distributed (a zone that can
+reach no other zone, or reaches only zones with no attractions), giving the
+number of zones and trips; before, they were dropped with only an info line.
+It also warns when the balancing does not converge, and returns CONVERGED,
+ITERATIONS, MAX_ERROR and UNDISTRIBUTED_TRIPS as outputs. Under power
+deterrence a zero intrazonal cost made `0^-beta` infinite and gave the
+intrazonal pair all of a zone's trips; it is now floored to half the cheapest
+positive cost leaving that zone (the exponential form needs no floor).
 
 Traffic assignment solves Beckmann's program for Wardrop user equilibrium on
 directed arcs with BPR volume-delay `t = t0 (1 + 0.15 (v/c)^4)`. Each

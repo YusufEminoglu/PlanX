@@ -10,10 +10,9 @@ from __future__ import annotations
 
 import os
 
-from qgis.PyQt.QtCore import Qt, QUrl
+from qgis.PyQt.QtCore import QEvent, Qt, QUrl
 from qgis.PyQt.QtGui import QDesktopServices
 from qgis.PyQt.QtWidgets import (
-    QComboBox,
     QDockWidget,
     QFileDialog,
     QFormLayout,
@@ -31,28 +30,9 @@ from qgis.core import QgsProject, QgsVectorLayer
 
 from .engine import report as rpt
 from .engine import scenario as scn
+from .studio_dock import ElidingComboBox, dock_qss, is_dark_theme, set_placeholder_colour, theme_tokens
 
 PLUGIN_DIR = os.path.dirname(__file__)
-
-_QSS = """
-QLabel#planxHeader {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-        stop:0 #0f6b6b, stop:1 #13a0a0);
-    color: white; font-weight: bold; font-size: 13px;
-    padding: 10px 12px; border-radius: 6px;
-}
-QFrame.planxCard {
-    background: white; border: 1px solid #e0e6e8; border-radius: 8px;
-}
-QLabel.cardLabel { color: #7f8c8d; font-size: 10px; font-weight: bold; }
-QLabel.cardValue { font-size: 22px; font-weight: bold; }
-QLabel.cardSub { color: #95a5a6; font-size: 9px; }
-QPushButton#planxReportBtn {
-    background-color: #13a0a0; border: 1px solid #0f6b6b; color: white;
-    font-weight: bold; padding: 7px 12px; border-radius: 6px;
-}
-QPushButton#planxReportBtn:hover { background-color: #0f8a8a; }
-"""
 
 from .collect import collect as _collect_layers  # noqa: E402
 from .collect import layer_rows, matches as _matches  # noqa: F401,E402
@@ -74,17 +54,22 @@ class PlanXDashboardDock(QDockWidget):
         self.iface = iface
         self.setObjectName("PlanXDashboardDock")
         self.combos = {}
+        self._project_connected = False
+        self._tokens = theme_tokens()
 
         body = QWidget()
+        body.setObjectName("planxDashboardBody")
+        self.body = body
         outer = QVBoxLayout(body)
         outer.setContentsMargins(8, 8, 8, 8)
         header = QLabel("PlanX - Plan Performance Dashboard")
         header.setObjectName("planxHeader")
+        header.setWordWrap(True)
         outer.addWidget(header)
         hint = QLabel("Run the PlanX tools first (access score, land-use "
-                      "balance, facility adequacy, density grid), then pick "
-                      "their output layers - or just Refresh: layers are "
-                      "auto-detected by their fields.")
+                      "balance, facility adequacy, density grid). Their "
+                      "output layers are found by their fields.")
+        hint.setObjectName("planxHint")
         hint.setWordWrap(True)
         outer.addWidget(hint)
 
@@ -93,55 +78,51 @@ class PlanXDashboardDock(QDockWidget):
         self.title_edit = QLineEdit("Urban Plan")
         form.addRow("Report title", self.title_edit)
         self.pop_edit = QLineEdit("")
-        self.pop_edit.setPlaceholderText("planned population (optional)")
+        self.pop_edit.setPlaceholderText("optional")
+        self.pop_edit.setToolTip("Planned population, used for per-capita figures.")
         form.addRow("Population", self.pop_edit)
         for role, label in _ROLES:
-            combo = QComboBox()
+            combo = ElidingComboBox()
+            combo.setMinimumContentsLength(6)
             self.combos[role] = combo
             form.addRow(label, combo)
         outer.addLayout(form)
 
         btn_row = QHBoxLayout()
         refresh = QPushButton("Refresh")
-        refresh.setToolTip("Re-scan project layers and recompute the cards")
+        refresh.setToolTip("Re-scan the project layers and recompute the cards.")
         refresh.clicked.connect(self.refresh)
         btn_row.addWidget(refresh)
-        report_btn = QPushButton("Save HTML Report...")
-        report_btn.setObjectName("planxReportBtn")
-        report_btn.setToolTip("Write the one-file Plan Performance Report "
-                              "and open it in the browser")
+        report_btn = QPushButton("HTML Report...")
+        report_btn.setObjectName("planxAccent")
+        report_btn.setToolTip("Save the one-file Plan Performance Report and open it.")
         report_btn.clicked.connect(self.save_report)
         btn_row.addWidget(report_btn)
         outer.addLayout(btn_row)
 
-        scn_row = QHBoxLayout()
-        scn_row.addWidget(QLabel("Scenario:"))
+        scn_grid = QGridLayout()
+        scn_grid.addWidget(QLabel("Scenario:"), 0, 0)
         self.snap_a_btn = QPushButton("Save A")
-        self.snap_a_btn.setToolTip("Snapshot the current score cards as "
-                                   "scenario A (JSON next to the project)")
+        self.snap_a_btn.setToolTip("Snapshot the current cards as scenario A (JSON next to the project).")
         self.snap_a_btn.clicked.connect(lambda: self.save_snapshot("a"))
-        scn_row.addWidget(self.snap_a_btn)
+        scn_grid.addWidget(self.snap_a_btn, 0, 1)
         self.snap_b_btn = QPushButton("Save B")
-        self.snap_b_btn.setToolTip("Snapshot the current score cards as "
-                                   "scenario B (JSON next to the project)")
+        self.snap_b_btn.setToolTip("Snapshot the current cards as scenario B (JSON next to the project).")
         self.snap_b_btn.clicked.connect(lambda: self.save_snapshot("b"))
-        scn_row.addWidget(self.snap_b_btn)
+        scn_grid.addWidget(self.snap_b_btn, 0, 2)
         self.compare_btn = QPushButton("Compare A/B")
-        self.compare_btn.setToolTip("Diff the two saved snapshots metric by "
-                                    "metric (also available headless as the "
-                                    "planx:scenariocompare algorithm)")
+        self.compare_btn.setToolTip("Compare the two saved snapshots metric by metric.")
         self.compare_btn.clicked.connect(self.compare_snapshots)
-        scn_row.addWidget(self.compare_btn)
+        scn_grid.addWidget(self.compare_btn, 0, 3)
         self.audit_btn = QPushButton("Audit...")
-        self.audit_btn.setToolTip("Open the Batch Plan Auditor - run the "
-                                  "whole PlanX battery and snapshot it")
+        self.audit_btn.setToolTip("Open the Batch Plan Auditor.")
         self.audit_btn.clicked.connect(self.open_auditor)
-        scn_row.addWidget(self.audit_btn)
+        scn_grid.addWidget(self.audit_btn, 1, 1)
         self.rank_btn = QPushButton("Rank...")
-        self.rank_btn.setToolTip("Open Scenario Ranking - rank any number of saved scenario snapshots.")
+        self.rank_btn.setToolTip("Open Scenario Ranking for any number of saved snapshots.")
         self.rank_btn.clicked.connect(self.open_rank)
-        scn_row.addWidget(self.rank_btn)
-        outer.addLayout(scn_row)
+        scn_grid.addWidget(self.rank_btn, 1, 2, 1, 2)
+        outer.addLayout(scn_grid)
 
         self.history_label = QLabel("")
         self.history_label.setWordWrap(True)
@@ -149,6 +130,7 @@ class PlanXDashboardDock(QDockWidget):
         outer.addWidget(self.history_label)
 
         self.cards_host = QWidget()
+        self.cards_host.setObjectName("planxCards")
         cards_col = QVBoxLayout(self.cards_host)
         cards_col.setContentsMargins(0, 6, 0, 0)
         cards_col.setSpacing(6)
@@ -169,15 +151,67 @@ class PlanXDashboardDock(QDockWidget):
         scroll.setWidget(self.cards_host)
         outer.addWidget(scroll, 1)
 
-        body.setStyleSheet(_QSS)
+        self.apply_theme()
         self.setWidget(body)
 
-        project = QgsProject.instance()
-        project.layersAdded.connect(lambda *_: self._populate_combos())
-        project.layersRemoved.connect(lambda *_: self._populate_combos())
         for combo in self.combos.values():
-            combo.currentIndexChanged.connect(lambda *_: self._update_cards())
+            combo.currentIndexChanged.connect(self._on_combo_changed)
+        self._connect_project()
         self.refresh()
+
+    # ------------------------------------------------------------------ #
+    def apply_theme(self):
+        self._tokens = theme_tokens()
+        self._dark = is_dark_theme()
+        self.body.setStyleSheet(dock_qss(self._tokens, "planxDashboardBody"))
+        for edit in (self.title_edit, self.pop_edit):
+            set_placeholder_colour(edit, self._tokens["placeholder"])
+
+    def changeEvent(self, event):  # noqa: N802 - Qt override
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange) \
+                and getattr(self, "_dark", None) is not None and is_dark_theme() != self._dark:
+            self.apply_theme()
+            self._update_cards()
+
+    def _on_combo_changed(self, *_args):
+        self._update_cards()
+
+    def _on_layers_changed(self, *_args):
+        self._populate_combos()
+
+    def _connect_project(self):
+        if self._project_connected:
+            return
+        project = QgsProject.instance()
+        project.layersAdded.connect(self._on_layers_changed)
+        project.layersRemoved.connect(self._on_layers_changed)
+        self._project_connected = True
+
+    def _disconnect_project(self):
+        if not self._project_connected:
+            return
+        project = QgsProject.instance()
+        for signal in (project.layersAdded, project.layersRemoved):
+            try:
+                signal.disconnect(self._on_layers_changed)
+            except (TypeError, RuntimeError):
+                continue
+        self._project_connected = False
+
+    def teardown(self):
+        """Stop listening to the project; called on close and on plugin unload."""
+        self._disconnect_project()
+
+    def showEvent(self, event):  # noqa: N802 - Qt override
+        if not self._project_connected:
+            self._connect_project()
+            self.refresh()
+        super().showEvent(event)
+
+    def closeEvent(self, event):  # noqa: N802 - Qt override
+        self._disconnect_project()
+        super().closeEvent(event)
 
     # ------------------------------------------------------------------ #
     def _vector_layers(self):
@@ -244,22 +278,25 @@ class PlanXDashboardDock(QDockWidget):
 
     def _card_widget(self, card) -> QFrame:
         frame = QFrame()
-        frame.setProperty("class", "planxCard")
-        color = rpt.TONE_COLORS.get(card.get("tone", "info"), "#13a0a0")
-        frame.setStyleSheet(
-            "QFrame { background: white; border: 1px solid #e0e6e8;"
-            f" border-top: 3px solid {color}; border-radius: 8px; }}"
-            "QLabel { border: none; }")
+        frame.setObjectName("planxCard")
+        tone = card.get("tone", "info")
+        stripe = rpt.TONE_COLORS.get(tone, rpt.TONE_COLORS["info"])
+        # The report's tone colours are for fills and stripes; several are
+        # below 4.5:1 as text on a card, so the value takes a darker (light
+        # theme) or lighter (dark theme) shade of the same tone.
+        text_colour = self._tokens.get(tone, self._tokens["info"])
+        frame.setStyleSheet(f"QFrame#planxCard {{ border-top: 3px solid {stripe}; }}")
         lay = QVBoxLayout(frame)
         lay.setContentsMargins(10, 8, 10, 8)
         lay.setSpacing(1)
         label = QLabel(card["label"].upper())
-        label.setProperty("class", "cardLabel")
+        label.setObjectName("planxCardLabel")
+        label.setWordWrap(True)
         value = QLabel(card["value"])
-        value.setProperty("class", "cardValue")
-        value.setStyleSheet(f"color: {color}; font-size: 22px; font-weight: bold;")
+        value.setObjectName("planxCardValue")
+        value.setStyleSheet(f"color: {text_colour}; font-size: 20px; font-weight: bold;")
         sub = QLabel(card["sub"])
-        sub.setProperty("class", "cardSub")
+        sub.setObjectName("planxCardSub")
         sub.setWordWrap(True)
         for w in (label, value, sub):
             lay.addWidget(w)
@@ -396,11 +433,10 @@ class PlanXDashboardDock(QDockWidget):
             rows, snap_a["name"], snap_b["name"]))
         self.compare_label.setVisible(True)
 
-    @staticmethod
-    def _compare_html(rows, name_a: str, name_b: str) -> str:
+    def _compare_html(self, rows, name_a: str, name_b: str) -> str:
         from html import escape
-        good, bad, grey = (rpt.TONE_COLORS["good"], rpt.TONE_COLORS["bad"],
-                           "#90a4ae")
+        tokens = getattr(self, "_tokens", None) or theme_tokens()
+        good, bad, grey = tokens["good"], tokens["bad"], tokens["muted"]
         out = ["<b>Scenario comparison</b><br/>",
                f"<i>{escape(scn.score_line(rows, name_a, name_b))}</i>",
                "<table cellpadding='3' width='100%'>",

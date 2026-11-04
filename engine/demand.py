@@ -14,21 +14,65 @@ def trip_generation(pop: np.ndarray, jobs: np.ndarray,
 
 
 def gravity(P: np.ndarray, A: np.ndarray, cost: np.ndarray, beta: float,
-            kind: str = "exp", max_iter: int = 100, tol: float = 1e-4) -> tuple[np.ndarray, int, float]:
+            kind: str = "exp", max_iter: int = 100, tol: float = 1e-4,
+            return_info: bool = False):
     """Doubly constrained gravity model using Furness/IPF balancing.
 
-    Returns:
-        flow_matrix: 2D array of shape (N, M)
-        iterations: number of iterations run
-        error: final maximum absolute difference from P/A totals
+    Returns ``(flow_matrix, iterations, error)``: the (N, M) trip matrix,
+    the number of balancing iterations run and the final maximum absolute
+    difference from the P/A totals. ``error > tol`` means the balancing did
+    **not** converge and the matrix does not honour the totals - the caller
+    must say so (``return_info=True`` hands back the diagnosis).
+
+    Deterrence: ``exp`` is ``exp(-beta * c)``; ``power`` is ``c ** -beta``.
+    The power form is infinite at zero cost, so under it every cost that is
+    zero (typically an intrazonal pair whose two ends snap to one network
+    node) is floored to **half the cheapest positive cost leaving that
+    origin zone** - the nearest-neighbour rule for intrazonal impedance
+    (half the distance to the nearest other zone). Without the floor the old
+    stand-in of 1e-6 gave the diagonal a deterrence of 1e12 at beta 2 and
+    sent every trip intrazonal. A zone with no positive cost at all falls
+    back to half the cheapest positive cost in the matrix (1.0 if none).
+    The exponential form needs no floor.
+
+    Unreachable pairs (inf/nan cost) exchange no trips. A zone whose
+    productions can reach no attraction (an island) cannot place its trips;
+    they are reported, not invented.
+
+    With ``return_info=True`` a fourth element is a dict:
+
+    * ``converged`` - error <= tol
+    * ``tol`` - the tolerance used
+    * ``attraction_scale`` - factor A was scaled by to match total P
+    * ``undistributed`` - total productions the matrix does not carry
+      (``P.sum() - T.sum()``, >= 0)
+    * ``row_shortfall`` (N,) - per origin ``P - T.sum(axis=1)``, clipped >= 0
+    * ``col_shortfall`` (M,) - per destination ``A_scaled - T.sum(axis=0)``,
+      clipped >= 0
+    * ``stranded_origins`` - origin indices with productions but no
+      reachable attraction (their trips cannot be distributed at all)
+    * ``floored_pairs`` - number of zero costs floored (power form only)
     """
+    P = np.asarray(P, dtype=np.float64)
+    A = np.asarray(A, dtype=np.float64)
+    cost = np.asarray(cost, dtype=np.float64)
     N, M = cost.shape
+    info = {"converged": True, "tol": float(tol), "attraction_scale": 1.0,
+            "undistributed": 0.0, "row_shortfall": np.zeros(N),
+            "col_shortfall": np.zeros(M), "stranded_origins": [],
+            "floored_pairs": 0}
     if P.sum() == 0 or A.sum() == 0:
-        return np.zeros((N, M), dtype=np.float64), 0, 0.0
+        T = np.zeros((N, M), dtype=np.float64)
+        info["undistributed"] = float(max(P.sum(), 0.0))
+        info["row_shortfall"] = np.clip(P, 0.0, None)
+        info["converged"] = bool(P.sum() == 0)
+        err = 0.0 if P.sum() == 0 else float(P.sum())
+        return (T, 0, err, info) if return_info else (T, 0, err)
 
     # Scale A to match P to ensure convergence
     P_sum = P.sum()
     A_sum = A.sum()
+    info["attraction_scale"] = float(P_sum / A_sum)
     A = A * (P_sum / A_sum)
 
     # Deterrence matrix. An unreachable pair (inf or nan cost) deters
@@ -39,7 +83,17 @@ def gravity(P: np.ndarray, A: np.ndarray, cost: np.ndarray, beta: float,
     reachable = np.isfinite(cost)
     safe_cost = np.where(reachable, cost, 0.0)
     if kind == "power":
-        F = np.power(np.maximum(safe_cost, 1e-6), -beta)
+        positive = reachable & (safe_cost > 0)
+        if positive.any():
+            fallback = 0.5 * float(safe_cost[positive].min())
+        else:
+            fallback = 1.0
+        row_min = np.where(positive, safe_cost, np.inf).min(axis=1)
+        floor = np.where(np.isfinite(row_min), 0.5 * row_min, fallback)
+        low = reachable & (safe_cost <= 0)
+        info["floored_pairs"] = int(low.sum())
+        safe_cost = np.where(low, floor[:, None], safe_cost)
+        F = np.power(np.where(reachable, safe_cost, 1.0), -beta)
     else:
         F = np.exp(-beta * safe_cost)
     F = np.where(reachable, F, 0.0)
@@ -50,6 +104,7 @@ def gravity(P: np.ndarray, A: np.ndarray, cost: np.ndarray, beta: float,
 
     iters = 0
     diff = 1.0
+    T = np.zeros((N, M), dtype=np.float64)
 
     for iters in range(1, max_iter + 1):
         denom_r = F @ s
@@ -69,7 +124,15 @@ def gravity(P: np.ndarray, A: np.ndarray, cost: np.ndarray, beta: float,
         if diff < tol:
             break
 
-    return T, iters, float(diff)
+    if not return_info:
+        return T, iters, float(diff)
+    info["converged"] = bool(diff <= tol)
+    info["row_shortfall"] = np.clip(P - T.sum(axis=1), 0.0, None)
+    info["col_shortfall"] = np.clip(A - T.sum(axis=0), 0.0, None)
+    info["undistributed"] = float(max(P_sum - T.sum(), 0.0))
+    reach_attr = (F > 0) & (A[None, :] > 0)
+    info["stranded_origins"] = [int(i) for i in np.nonzero((P > 0) & ~reach_attr.any(axis=1))[0]]
+    return T, iters, float(diff), info
 
 
 def mean_trip_cost(T: np.ndarray, cost: np.ndarray, interzonal_only: bool = True) -> float:

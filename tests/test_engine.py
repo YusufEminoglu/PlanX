@@ -133,7 +133,8 @@ check("collinear: TD == 0 (no turns)", np.allclose(res["td"], 0.0))
 check("collinear: choice(mid) == 1 pair", close(res["choice"][mid], 1.0))
 check("collinear: NACH(mid) == log10(2)/log10(3)",
       close(res["nach"][mid], math.log10(2.0) / math.log10(3.0), 1e-9))
-check("collinear: NAIN == 5^1.2 / 2", np.allclose(res["nain"], (5.0 ** 1.2) / 2.0))
+# Hillier, Yang & Turner (2012): NAIN = NC^1.2 / (TD + 2), NC = 3, TD = 0.
+check("collinear: NAIN == NC^1.2 / (TD + 2) = 3^1.2 / 2", np.allclose(res["nain"], (3.0 ** 1.2) / 2.0))
 
 # Right angle: two segments meeting at 90 degrees -> angular cost 1.
 corner = [np.array([[0.0, 0.0], [1.0, 0.0]]),
@@ -4095,6 +4096,199 @@ check("jobs-housing: Duncan dissimilarity 1 for complete separation, 0 for ident
 _shed_j, _shed_w = jobshousing.commute_shed(np.array([[1, 1], [0, 1]], bool), [5, 7], [3, 4])
 check("jobs-housing: commute shed sums the zones in reach, its own included",
       np.allclose(_shed_j, [12, 7]) and np.allclose(_shed_w, [7, 4]))
+
+# --------------------------------------------------------------------------- #
+# 4.23 engine fixes: directed segment ends, gravity diagnosis, GTFS
+# interpolation, cancel, weighted 2SFCA step 2
+# --------------------------------------------------------------------------- #
+import io as _io  # noqa: E402
+import zipfile as _zipfile  # noqa: E402
+
+from planx import engine as _engine  # noqa: E402
+
+# A street (segments 0-1-2, west to east) with a cul-de-sac (3) going north
+# from the 0/1 junction. Least-angle routes by hand: 0-2 and 3-2 run through
+# 1; every other pair is adjacent. 3-0 is one right-angle turn - the
+# undirected dual graph also let it run 3 -> 1 -> back out to 0 (90 + 0
+# degrees, a tie), handing 1 half a route and the cul-de-sac's own side
+# streets choice it does not have.
+_cul = [np.array([[0.0, 0.0], [10.0, 0.0]]), np.array([[10.0, 0.0], [20.0, 0.0]]),
+        np.array([[20.0, 0.0], [30.0, 0.0]]), np.array([[10.0, 0.0], [10.0, 10.0]])]
+_sg_cul = graphs.build_segment_graph(_cul)
+_saved_scipy = getattr(syntax, "HAS_SCIPY", HAS_SCIPY)
+for _mode in (("SciPy", True), ("pure Python", False)):
+    syntax.HAS_SCIPY = _mode[1] and HAS_SCIPY
+    _r = syntax.segment_angular_analysis(_sg_cul)
+    check(f"directed segments ({_mode[0]}): cul-de-sac choice 0, street choice [0, 2, 0]",
+          np.allclose(_r["choice"], [0.0, 2.0, 0.0, 0.0]))
+    check(f"directed segments ({_mode[0]}): angular TD unchanged by the fix [1, 1, 1, 3]",
+          np.allclose(_r["td"], [1.0, 1.0, 1.0, 3.0]))
+    check(f"directed segments ({_mode[0]}): NACH at the T = log10(3)/log10(4), cul-de-sac 0",
+          close(_r["nach"][1], math.log10(3.0) / math.log10(4.0)) and close(_r["nach"][3], 0.0))
+    check(f"directed segments ({_mode[0]}): NAIN = NC^1.2/(TD+2) = 4^1.2/3",
+          close(_r["nain"][1], 4.0 ** 1.2 / 3.0))
+    # Plain T (west, east, north stem): every pair is adjacent - no choice.
+    _r_t = syntax.segment_angular_analysis(graphs.build_segment_graph(_cul[:2] + _cul[3:]))
+    check(f"directed segments ({_mode[0]}): plain T junction has choice and NACH 0 everywhere",
+          np.allclose(_r_t["choice"], 0.0) and np.allclose(_r_t["nach"], 0.0))
+syntax.HAS_SCIPY = _saved_scipy
+
+
+def _grid_lines(k, jitter, seed):
+    """k x k street grid; jittered vertices give generic (tie-free) angles."""
+    state = seed * 2654435761 % 2 ** 32
+    pts = {}
+    for i in range(k + 1):
+        for j in range(k + 1):
+            offs = []
+            for _ in range(2):  # LCG jitter (no random module in the plugin)
+                state = (1103515245 * state + 12345) % 2 ** 31
+                offs.append((state / 2 ** 31 - 0.5) * 2.0 * jitter)
+            pts[i, j] = np.array([i * 10.0 + offs[0], j * 10.0 + offs[1]])
+    lines = []
+    for i in range(k + 1):
+        for j in range(k + 1):
+            if i < k:
+                lines.append(np.array([pts[i, j], pts[i + 1, j]]))
+            if j < k:
+                lines.append(np.array([pts[i, j], pts[i, j + 1]]))
+    return lines
+
+
+# 2 x 2 exact grid: by symmetry and brute-force enumeration of the directed
+# least-angle routes, every one of the 12 segments carries choice 6.
+_r_g2 = syntax.segment_angular_analysis(graphs.build_segment_graph(_grid_lines(2, 0.0, 1)))
+check("directed segments: 2x2 grid choice 6 on every segment (enumerated by hand/brute force)",
+      np.allclose(_r_g2["choice"], 6.0))
+for _k, _jit in ((6, 0.0), (6, 1.5)):
+    _sgk = graphs.build_segment_graph(_grid_lines(_k, _jit, _k))
+    syntax.HAS_SCIPY = HAS_SCIPY
+    _fast = syntax.segment_angular_analysis(_sgk)
+    syntax.HAS_SCIPY = False
+    _slow = syntax.segment_angular_analysis(_sgk)
+    syntax.HAS_SCIPY = _saved_scipy
+    check(f"directed segments: SciPy and pure-Python passes agree on a {_k}x{_k} grid (jitter {_jit})",
+          all(np.allclose(_fast[key], _slow[key], rtol=1e-9, atol=1e-9)
+              for key in ("nc", "td", "choice", "nain", "nach")))
+_r_cancel = syntax.segment_angular_analysis(_sg_cul, cancel=lambda: True)
+check("space syntax: a cancelled run says so (cancelled=True), it is not a result",
+      _r_cancel.get("cancelled") is True)
+check("space syntax: an uncancelled run reports cancelled=False",
+      syntax.segment_angular_analysis(_sg_cul).get("cancelled") is False)
+
+# Gravity: an island zone cannot place its trips - reported, not hidden.
+_P_is = np.array([100.0, 100.0, 0.0])
+_A_is = np.array([0.0, 100.0, 100.0])
+_C_is = np.array([[0.0, np.inf, np.inf], [np.inf, 0.0, 1.0], [np.inf, 1.0, 0.0]])
+_T_is, _it_is, _err_is = demand.gravity(_P_is, _A_is, _C_is, 0.5)
+check("gravity island: the 3-tuple still signals non-convergence (error > tol)", _err_is > 1e-4)
+try:
+    _grav_info = demand.gravity(_P_is, _A_is, _C_is, 0.5, return_info=True)
+except TypeError:
+    _grav_info = None
+check("gravity island: return_info says not converged",
+      _grav_info is not None and _grav_info[3]["converged"] is False)
+check("gravity island: 100 undistributed trips, origin 0 stranded",
+      _grav_info is not None and abs(_grav_info[3]["undistributed"] - 100.0) < 1e-6
+      and _grav_info[3]["stranded_origins"] == [0]
+      and abs(_grav_info[3]["row_shortfall"][0] - 100.0) < 1e-6)
+_ok_info = demand.gravity(P_grav, A_grav, cost_grav, beta=0.1, kind="exp", max_iter=200,
+                          tol=1e-10, return_info=True) if _grav_info is not None else None
+check("gravity: a balanced run reports converged and nothing undistributed",
+      _ok_info is not None and _ok_info[3]["converged"] is True
+      and abs(_ok_info[3]["undistributed"]) < 1e-6)
+# Power deterrence with zero intrazonal cost: floored to half the cheapest
+# interzonal cost (2.5): F = [[2.5^-2, 5^-2], ...] = [[0.16, 0.04], ...],
+# so the symmetric doubly constrained model keeps 100*0.16/0.20 = 80 home.
+_T_pw, _, _ = demand.gravity(np.array([100.0, 100.0]), np.array([100.0, 100.0]),
+                             np.array([[0.0, 5.0], [5.0, 0.0]]), 2.0, kind="power",
+                             max_iter=500, tol=1e-10)
+check("gravity power: zero intrazonal cost floored -> intrazonal 80 of 100, not all",
+      close(float(_T_pw[0, 0]), 80.0, 1e-6) and close(float(_T_pw[1, 1]), 80.0, 1e-6))
+
+
+# GTFS: untimed intermediate stops are interpolated between timepoints.
+def _gtfs_zip(stop_times_rows, header="trip_id,arrival_time,departure_time,stop_id,stop_sequence"):
+    buf = _io.BytesIO()
+    with _zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("stops.txt", "stop_id,stop_name,stop_lat,stop_lon\n"
+                    "A,A,41,29\nB,B,41.001,29\nC,C,41.002,29\n")
+        zf.writestr("routes.txt", "route_id,route_short_name,route_type\nR,1,3\n")
+        zf.writestr("trips.txt", "route_id,service_id,trip_id\n"
+                    + "".join(f"R,S,T{i}\n" for i in range(4)))
+        zf.writestr("calendar.txt", "service_id,monday,tuesday,wednesday,thursday,friday,"
+                    "saturday,sunday,start_date,end_date\nS,1,1,1,1,1,0,0,20260101,20261231\n")
+        zf.writestr("stop_times.txt", header + "\n" + stop_times_rows)
+    buf.seek(0)
+    return buf
+
+
+def _hms(sec):
+    return f"{sec // 3600:02d}:{(sec % 3600) // 60:02d}:{sec % 60:02d}"
+
+
+_rows_even, _rows_dist = "", ""
+for _i, _h in enumerate((25200, 26100, 27000, 27900)):  # 07:00, 07:15, 07:30, 07:45
+    _rows_even += f"T{_i},{_hms(_h)},{_hms(_h)},A,1\nT{_i},,,B,2\nT{_i},{_hms(_h + 600)},{_hms(_h + 600)},C,3\n"
+    _rows_dist += (f"T{_i},{_hms(_h)},{_hms(_h)},A,1,0\nT{_i},,,B,2,2.0\n"
+                   f"T{_i},{_hms(_h + 600)},{_hms(_h + 600)},C,3,10.0\n")
+_feed_even = transit.read_gtfs(_gtfs_zip(_rows_even))
+_fr_even = transit.stop_frequencies(_feed_even, "20260105", (7 * 3600, 8 * 3600))
+check("GTFS: untimed stop B counts its 4 departures (interpolated, not skipped)",
+      int(_fr_even["departures"][1]) == 4 and int(_fr_even["departures"][0]) == 4)
+check("GTFS: B interpolated evenly by stop count -> 07:05:00",
+      len(_feed_even["stop_times"]["T0"]) == 3 and _feed_even["stop_times"]["T0"][1] == (25500, 25500, 1))
+_feed_dist = transit.read_gtfs(_gtfs_zip(
+    _rows_dist, "trip_id,arrival_time,departure_time,stop_id,stop_sequence,shape_dist_traveled"))
+check("GTFS: B interpolated on shape_dist_traveled (2 of 10) -> 07:02:00",
+      len(_feed_dist["stop_times"]["T0"]) == 3 and _feed_dist["stop_times"]["T0"][1][0] == 25320)
+
+
+# Cancel: no uninitialised rows, and a clean signal.
+def _cancel_after(polls):
+    seen = {"n": 0}
+
+    def _cancel():
+        seen["n"] += 1
+        return seen["n"] > polls
+    return _cancel
+
+
+_saved_paths = paths.HAS_SCIPY
+_saved_block = getattr(paths, "_CANCEL_BLOCK", None)
+for _label, _flag in (("SciPy", True), ("pure Python", False)):
+    paths.HAS_SCIPY = _flag and HAS_SCIPY
+    paths._CANCEL_BLOCK = 1
+    _raised = None
+    try:
+        paths.many_to_many(gw.indptr, gw.adj_node, gw.adj_cost, gw.num_nodes, [0, 1, 2, 3],
+                           cancel=_cancel_after(1))
+    except Exception as _exc:  # noqa: BLE001 - the test inspects what was raised
+        _raised = _exc
+    _cancelled_cls = getattr(_engine, "Cancelled", None)
+    check(f"many_to_many cancel ({_label}): raises engine.Cancelled",
+          _cancelled_cls is not None and isinstance(_raised, _cancelled_cls))
+    _part = getattr(_raised, "partial", None)
+    check(f"many_to_many cancel ({_label}): finished row kept, unfinished rows inf (not garbage)",
+          _part is not None and _part.shape == (4, gw.num_nodes)
+          and np.isfinite(_part[0]).all() and np.isinf(_part[1:]).all())
+paths.HAS_SCIPY = _saved_paths
+if _saved_block is None:
+    del paths._CANCEL_BLOCK
+else:
+    paths._CANCEL_BLOCK = _saved_block
+
+# 2SFCA, linear decay, by hand: w = [[0.8, 0.4], [0.6, 0]] (cutoff 10).
+# Step 1 R_j = S_j / sum_i w_ji P_i = [4/200, 2/60]; step 2 is weighted too:
+# A_0 = 0.02*0.8 + (1/30)*0.6 = 0.036, A_1 = 0.02*0.4 = 0.008. Unweighted
+# step 2 would give A_0 = 0.0533.
+_A_lin, _R_lin = accessibility.two_step_fca(np.array([[2.0, 6.0], [4.0, np.inf]]), [4.0, 2.0],
+                                            [100.0, 300.0], "linear", 0, 10.0)
+check("2SFCA linear: step-2 weighted by decay, A = [0.036, 0.008]",
+      np.allclose(_A_lin, [0.036, 0.008]) and np.allclose(_R_lin, [0.02, 1.0 / 30.0]))
+check("2SFCA linear: weighted steps conserve supply (sum P_i A_i == 6)",
+      close(float(np.dot([100.0, 300.0], _A_lin)), 6.0))
+
 
 # --------------------------------------------------------------------------- #
 def _failures():

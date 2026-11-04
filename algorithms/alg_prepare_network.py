@@ -2,7 +2,10 @@
 """Prepare Network: node a raw street layer for graph analysis."""
 from __future__ import annotations
 
+import math
+
 import numpy as np
+
 from qgis.core import (
     QgsFeature,
     QgsFeatureSink,
@@ -177,6 +180,7 @@ class PrepareNetworkAlgorithm(PlanXAlgorithm):
             QgsWkbTypes.Type.LineString, out_crs)
 
         records = []
+        bad_costs = []
         source_count = len(source.fields())
         field_names = [field.name() for field in layer.fields()]
         oneway_idx = field_names.index(oneway_field) if oneway_field in field_names else -1
@@ -193,14 +197,37 @@ class PrepareNetworkAlgorithm(PlanXAlgorithm):
                 continue
             value = str(f.attributes()[oneway_idx]).strip().lower() if oneway_idx >= 0 else ""
             direction = -1 if value in ("-1", "reverse", "backward") else 1 if value in ("1", "yes", "true", "forward") else 0
-            def positive_cost(index):
-                try:
-                    number = float(f.attributes()[index]) if index >= 0 else length
-                    return number if number > 0 else length
-                except (TypeError, ValueError):
+            def positive_cost(index, needed):
+                # No cost field: the cost is the length, by definition. A
+                # chosen field with a NULL, text, zero or negative value is
+                # counted instead of quietly becoming the length, which would
+                # put map units into a column of minutes.
+                if index < 0:
                     return length
-            records.append((f, QgsGeometry(g), length, direction, positive_cost(forward_idx), positive_cost(reverse_idx)))
+                try:
+                    number = float(f.attributes()[index])
+                except (TypeError, ValueError):
+                    number = math.nan
+                if math.isfinite(number) and number > 0:
+                    return number
+                if needed:
+                    bad_costs.append(f.id())
+                return length
+            # No reverse field: the reverse cost is the forward cost, so a
+            # minutes column never gets metres for its other direction.
+            records.append((f, QgsGeometry(g), length, direction,
+                            positive_cost(forward_idx, direction >= 0),
+                            positive_cost(reverse_idx if reverse_idx >= 0 else forward_idx,
+                                          direction <= 0)))
 
+        if bad_costs:
+            named = " / ".join(repr(n) for n in (forward_field, reverse_field) if n)
+            raise QgsProcessingException(
+                f"{len(set(bad_costs))} of {layer.featureCount()} noded segments have a "
+                f"NULL, non-numeric, zero or negative value in the cost field {named}. "
+                "PlanX does not guess a cost for them - substituting the segment length "
+                "would mix map units into the cost. Fill those values (Field Calculator) "
+                "or leave the cost fields empty to use length.")
         if not records:
             raise QgsProcessingException("Network preparation removed every segment.")
         polylines = []

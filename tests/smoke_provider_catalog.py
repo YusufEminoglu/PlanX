@@ -33,8 +33,23 @@ ICONS = ROOT / "icons"
 METADATA = ROOT / "metadata.txt"
 README = ROOT / "README.md"
 STUDIO_DOCK = ROOT / "studio_dock.py"
-# The manual is kept in the portal repository (geophilo_project/_manual_sources).
-MANUAL = Path(os.environ.get("GEOPHILO_MANUALS") or ROOT.parents[1] / "geophilo_project" / "_manual_sources") / "planx" / "PLANX_REFERENCE_MANUAL.html"
+# The manual is kept in the portal repository (geophilo_project/_manual_sources),
+# not in this plugin. GEOPHILO_MANUALS names that folder explicitly; without it
+# the monorepo layout (qgis_plugins/planx next to geophilo_project) is assumed.
+_MANUALS_ENV = os.environ.get("GEOPHILO_MANUALS", "").strip()
+MANUAL = (Path(_MANUALS_ENV) if _MANUALS_ENV else ROOT.parents[1] / "geophilo_project" / "_manual_sources") / "planx" / "PLANX_REFERENCE_MANUAL.html"
+
+
+class ManualUnavailable(Exception):
+    """The external reference manual is not on this machine.
+
+    Raised only when GEOPHILO_MANUALS is unset and the monorepo layout is
+    absent (for example a plain clone of the plugin repository). The gates that
+    read the manual are then reported as skipped, never as passed; every gate
+    that reads only the plugin's own files still runs. If GEOPHILO_MANUALS is
+    set and the file is missing, that is a configuration error and the gates
+    fail instead.
+    """
 
 #: The count may only go up. A drop means algorithms were dropped by accident.
 MIN_EXPECTED_ALGORITHM_COUNT = 84
@@ -200,6 +215,19 @@ def _metadata_value(key: str) -> str:
 
 
 def _manual_text() -> str:
+    if not MANUAL.is_file():
+        if _MANUALS_ENV:
+            raise AssertionError(
+                f"GEOPHILO_MANUALS is set to {_MANUALS_ENV!r} but {MANUAL} does not exist"
+            )
+        message = (
+            f"reference manual not found at {MANUAL} (portal folder absent and "
+            "GEOPHILO_MANUALS unset); manual checks skipped"
+        )
+        if "pytest" in sys.modules:
+            import pytest
+            pytest.skip(message)
+        raise ManualUnavailable(message)
     return MANUAL.read_text(encoding="utf-8")
 
 
@@ -291,6 +319,12 @@ def test_group_declaration_order_matches_the_manual_numbering() -> None:
         f"base.py GROUP_* declaration order changed.\n  expected: {EXPECTED_GROUP_IDS}\n  found:    {ids}\n"
         "If this is deliberate, renumber the manual's group1..groupN sections to match."
     )
+
+
+def test_manual_has_one_section_per_group() -> None:
+    """The manual half of the group-order lock, split out so the base.py half
+    above still runs when the manual is not on this machine."""
+    groups = _group_constants()
     manual_groups = sorted(int(m.group(1)) for m in re.finditer(r'<h2[^>]*id="group(\d+)"', _manual_text()))
     assert manual_groups == list(range(1, len(groups) + 1)), (
         f"Manual should have group1..group{len(groups)} and nothing else, found: {manual_groups}"
@@ -569,6 +603,7 @@ GATES = (
     test_every_algorithm_file_is_registered_once,
     test_algorithm_catalog_has_stable_ids_and_groups,
     test_group_declaration_order_matches_the_manual_numbering,
+    test_manual_has_one_section_per_group,
     test_every_algorithm_has_a_unique_icon_at_the_expected_size,
     test_algorithm_ids_match_manual_anchors_one_to_one,
     test_manual_processing_id_lines_match_their_anchor,
@@ -586,15 +621,22 @@ GATES = (
 
 def main() -> None:
     failures = []
+    skipped = []
     for gate in GATES:
         try:
             gate()
+        except ManualUnavailable as reason:
+            skipped.append((gate.__name__, reason))
         except AssertionError as error:
             failures.append((gate.__name__, error))
         except Exception as error:  # noqa: BLE001 - a crashing gate is a failure too
             failures.append((gate.__name__, f"{type(error).__name__}: {error}"))
-    passed = len(GATES) - len(failures)
+    passed = len(GATES) - len(failures) - len(skipped)
     print(f"\n{passed}/{len(GATES)} catalog gates passed")
+    if skipped:
+        print(f"SKIPPED {len(skipped)}: {skipped[0][1]}")
+        print(*(f"  - {name}" for name, _ in skipped), sep="\n")
+        print("Set GEOPHILO_MANUALS to the folder holding planx/PLANX_REFERENCE_MANUAL.html to run them.")
     if failures:
         print("FAILED:", *(f"{name}: {error}" for name, error in failures), sep="\n  - ")
     sys.exit(1 if failures else 0)

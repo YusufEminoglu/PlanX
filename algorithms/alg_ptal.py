@@ -210,6 +210,7 @@ class PTALAlgorithm(PlanXAlgorithm):
                         walks[i][served[s]] = float(total[i])
                 feedback.setProgress(int(70.0 * min(1.0, (b + _BATCH) / len(served))))
 
+        self.check_cancel(feedback)
         fields = self.make_fields(
             ("ptal", STRING), ("ptal_ai", DOUBLE), ("ptal_rank", INT),
             ("ai_bus", DOUBLE), ("ai_tram", DOUBLE), ("ai_rail", DOUBLE),
@@ -242,6 +243,7 @@ class PTALAlgorithm(PlanXAlgorithm):
                 round(by_mode.get("rail", 0.0), 3), int(res["n_routes"]),
                 int(res["n_saps"]), best_name])
             sink.addFeature(out, QgsFeatureSink.Flag.FastInsert)
+        self.check_cancel(feedback)
         feedback.setProgress(95)
 
         n = max(1, len(ai_values))

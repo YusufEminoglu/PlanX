@@ -23,18 +23,35 @@ from qgis.core import (
     QgsWkbTypes,
 )
 
-from . import _units
+from . import _inputs, _units
 from .base import DOUBLE, GROUP_ACCESS, INT, PlanXAlgorithm
 from ..engine import graphs, paths
 
 
-def field_token(name: str, used: set) -> str:
-    token = re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_")[:8] or "cat"
+#: dBASE (Shapefile) field names stop at 10 characters; every other format
+#: PlanX writes (GeoPackage, memory, CSV, FlatGeobuf) takes the full name.
+_SHAPEFILE_NAME_LIMIT = 10
+
+
+def field_token(name: str, used: set, max_length=None) -> str:
+    """``t_<layer name>``: the column of minutes to one amenity layer.
+
+    The whole layer name is kept ("t_primary_schools", not "t_primary_"), so
+    two layers that share their first eight letters stay distinguishable;
+    ``max_length`` applies only where the format demands it (Shapefile).
+    """
+    token = re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_") or "cat"
     final = f"t_{token}"
+    if max_length:
+        final = final[:max_length]
     i = 1
     while final.lower() in used:
         i += 1
-        final = f"t_{token}{i}"
+        suffix = str(i)
+        stem = f"t_{token}"
+        if max_length:
+            stem = stem[:max_length - len(suffix)]
+        final = f"{stem}{suffix}"
     used.add(final.lower())
     return final
 
@@ -138,12 +155,10 @@ class MultiAmenityAccessAlgorithm(PlanXAlgorithm):
         speed = self.parameterAsDouble(parameters, self.SPEED, context)
         threshold = self.parameterAsDouble(parameters, self.THRESHOLD, context)
         decay_method = self.parameterAsEnum(parameters, self.DECAY, context)
-        try:
-            thresholds = sorted(set(float(item.strip()) for item in
-                                    self.parameterAsString(parameters, self.THRESHOLDS, context).replace(";", ",").split(",")
-                                    if item.strip() and float(item.strip()) > 0))
-        except ValueError as exc:
-            raise QgsProcessingException(f"Invalid cumulative threshold list: {exc}")
+        thresholds_text = self.parameterAsString(parameters, self.THRESHOLDS, context) or ""
+        thresholds = sorted(set(value for value in _inputs.parse_number_list(
+            thresholds_text, "Cumulative thresholds (minutes)", "5, 10, 15, 30",
+            positive=False, unit_suffixes=("min",)) if value > 0)) if thresholds_text.strip() else []
         if threshold not in thresholds:
             thresholds.append(threshold)
             thresholds.sort()
@@ -168,11 +183,15 @@ class MultiAmenityAccessAlgorithm(PlanXAlgorithm):
 
         used = set()
         tokens = []
+        destination = str(self.parameterAsOutputLayer(parameters, self.OUTPUT, context) or "")
+        name_limit = (_SHAPEFILE_NAME_LIMIT
+                      if destination.lower().split("|")[0].endswith(".shp") else None)
         times = np.full((len(amenity_layers), len(o_feats)), -1.0)
         for li, layer in enumerate(amenity_layers):
             if feedback.isCanceled():
                 break
-            tokens.append(field_token(layer.name(), used))
+            tokens.append(field_token(layer.name(), used, name_limit))
+            self._planx_aliases[tokens[-1]] = f"Minutes to {layer.name()}"
             a_xy, _ = self.source_points(layer, crs, context.transformContext())
             a_nodes = np.unique(graphs.nearest_nodes(graph, a_xy))
             feedback.pushInfo(self.tr(

@@ -15,8 +15,13 @@ from qgis.core import (
     QgsWkbTypes,
 )
 
-from .base import DOUBLE, GROUP_CENTRALITY, INT, PlanXAlgorithm
+from . import _inputs, _units
+from .base import CANCELLED_MESSAGE, DOUBLE, GROUP_CENTRALITY, INT, PlanXAlgorithm
 from ..engine import graphs, syntax
+
+#: Above this many segments a global radius is announced as slow: the angular
+#: sweep is one pruned Dijkstra per segment, so time grows with n squared.
+_SLOW_GLOBAL_SEGMENTS = 5000
 
 
 class SpaceSyntaxAlgorithm(PlanXAlgorithm):
@@ -45,7 +50,9 @@ class SpaceSyntaxAlgorithm(PlanXAlgorithm):
             "- NAIN: normalized angular integration (to-movement potential)\n"
             "- CH and NACH: angular choice and its normalization "
             "(through-movement potential), Hillier, Yang and Turner 2012\n\n"
-            "Radii are metric (map units) along the network; 'n' = global. "
+            "Radii are ground metres along the network ('n' = global), "
+            "converted to the layer's own units, so a US-feet layer is "
+            "measured in metres too. "
             "Use 400-800 for pedestrian scale, 2000+ for vehicular structure. "
             "Run 'Prepare Network' first so crossing lines share nodes. "
             "Field suffix per radius, e.g. NACH_800, NAIN_n.\n\n"
@@ -98,19 +105,38 @@ class SpaceSyntaxAlgorithm(PlanXAlgorithm):
 
     def processAlgorithm(self, parameters, context, feedback):
         network = self.parameterAsSource(parameters, self.NETWORK, context)
+        if network is None:
+            raise QgsProcessingException("No street network layer was given.")
         self.require_projected(network, "Street network")
-        try:
-            radii = syntax.parse_radii(self.parameterAsString(parameters, self.RADII, context))
-        except ValueError as exc:
-            raise QgsProcessingException(str(exc))
+        radii_text = self.parameterAsString(parameters, self.RADII, context)
+        if str(radii_text or "").strip():
+            radii = _inputs.parse_number_list(
+                radii_text, "Metric radii", "400, 800, n", allow_global=True,
+                unit_suffixes=("m",))
+        else:
+            radii = [None]
+        # Radii are typed in ground metres; the segment graph measures in the
+        # layer's own units (feet on a state-plane layer, scaled metres on
+        # EPSG:3857 away from the equator), so convert each radius once.
+        if any(r is not None for r in radii):
+            per_metre = _units.GroundUnits(
+                network.sourceCrs(), context.transformContext()).scale(network.sourceExtent())
+        else:
+            per_metre = 1.0
+        if abs(per_metre - 1.0) > 0.01:
+            feedback.pushInfo(self.tr(
+                f"The layer's units are not ground metres here: one metre is "
+                f"{per_metre:.4g} layer units, and the radii are converted."))
 
         polylines, line_feats = self.source_polylines(network)
         seg_graph = graphs.build_segment_graph(polylines)
         feedback.pushInfo(self.tr(f"Segment graph: {seg_graph.n} segments"))
-        if seg_graph.n > 20000 and any(r is None for r in radii):
+        if seg_graph.n > _SLOW_GLOBAL_SEGMENTS and any(r is None for r in radii):
             feedback.pushWarning(self.tr(
-                "Global radius on a very large segment map can take long - "
-                "consider metric radii only."))
+                f"Global radius on {seg_graph.n} segments: the angular sweep grows "
+                "with the square of the segment count and can take tens of minutes "
+                "(about 30 minutes at 20 000 segments). Consider metric radii only, "
+                "or clip the network to the study area plus one radius."))
 
         specs = [("connectivity", INT)]
         for r in radii:
@@ -128,9 +154,18 @@ class SpaceSyntaxAlgorithm(PlanXAlgorithm):
             base = 100.0 * ri / len(radii)
             span = 100.0 / len(radii)
             results.append(syntax.segment_angular_analysis(
-                seg_graph, radius=r,
+                seg_graph, radius=None if r is None else r * per_metre,
                 cancel=feedback.isCanceled,
                 progress=lambda p, b=base, s=span: feedback.setProgress(int(b + s * p))))
+            if results[-1].get("cancelled"):
+                # The engine stopped part-way: its arrays cover only the origins
+                # done so far and must never be written out as a result.
+                raise QgsProcessingException(CANCELLED_MESSAGE)
+
+        self.check_cancel(feedback)
+        widest = syntax.radius_label(None if any(r is None for r in radii)
+                                     else max(radii))
+        self._planx_render_field = (f"NACH_{widest}", f"NAIN_{widest}")
 
         sink, dest = self.parameterAsSink(
             parameters, self.OUTPUT, context, fields,

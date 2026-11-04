@@ -62,6 +62,45 @@ def _read_csv(zf: zipfile.ZipFile, name: str):
                    for k, v in row.items() if k is not None}
 
 
+def _interpolate_stop_times(rows):
+    """Fill untimed stop_times between timepoints, as the GTFS reference asks.
+
+    ``rows`` are ``(seq, arr|None, dep|None, stop_pos, shape_dist|None)``
+    sorted by stop_sequence. GTFS lets ``arrival_time``/``departure_time``
+    be empty at stops that are not timepoints and tells consumers to
+    interpolate them; the first and last stop of a trip must be timed. An
+    untimed run between two timed stops gets times by linear interpolation
+    on ``shape_dist_traveled`` when every stop of the run (and both
+    timepoints) carries it and it increases, otherwise evenly by stop count.
+    Times are rounded to whole seconds. Untimed stops before the first or
+    after the last timed stop (an invalid feed) cannot be placed and are
+    dropped. Returns ``[(arr, dep, stop_pos), ...]``.
+    """
+    timed_idx = [i for i, r in enumerate(rows) if r[1] is not None]
+    if not timed_idx:
+        return []
+    out = {}
+    for i in timed_idx:
+        out[i] = (rows[i][1], rows[i][2], rows[i][3])
+    for a, b in zip(timed_idx, timed_idx[1:]):
+        if b - a < 2:
+            continue
+        t0 = rows[a][2]  # leave the earlier timepoint at its departure
+        t1 = rows[b][1]
+        dists = [rows[k][4] for k in range(a, b + 1)]
+        use_dist = (all(x is not None for x in dists)
+                    and all(y >= x for x, y in zip(dists, dists[1:]))
+                    and dists[-1] > dists[0])
+        for k in range(a + 1, b):
+            if use_dist:
+                frac = (dists[k - a] - dists[0]) / (dists[-1] - dists[0])
+            else:
+                frac = (k - a) / float(b - a)
+            t = int(round(t0 + frac * (t1 - t0)))
+            out[k] = (t, t, rows[k][3])
+    return [out[i] for i in sorted(out)]
+
+
 def read_gtfs(path):
     """Parse a GTFS zip. Returns a dict of plain structures:
 
@@ -137,19 +176,21 @@ def read_gtfs(path):
             continue
         arr_txt = row.get("arrival_time", "") or row.get("departure_time", "")
         dep_txt = row.get("departure_time", "") or arr_txt
-        if not arr_txt:
-            continue  # untimed intermediate stop - lite reader skips it
         try:
             seq = int(row.get("stop_sequence", "") or 0)
-            arr = parse_time(arr_txt)
-            dep = parse_time(dep_txt)
+            arr = parse_time(arr_txt) if arr_txt else None
+            dep = parse_time(dep_txt) if dep_txt else None
+            dist_txt = row.get("shape_dist_traveled", "")
+            dist = float(dist_txt) if dist_txt else None
         except ValueError as exc:
             raise ValueError(f"stop_times for trip '{tid}': {exc}")
-        raw_st.setdefault(tid, []).append((seq, arr, dep, stop_index[sid]))
+        raw_st.setdefault(tid, []).append((seq, arr, dep, stop_index[sid], dist))
     stop_times = {}
     for tid, rows in raw_st.items():
         rows.sort(key=lambda r: r[0])
-        stop_times[tid] = [(arr, dep, pos) for (_, arr, dep, pos) in rows]
+        timed = _interpolate_stop_times(rows)
+        if timed:
+            stop_times[tid] = timed
 
     calendar = {}
     if "calendar.txt" in names:

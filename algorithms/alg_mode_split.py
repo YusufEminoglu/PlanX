@@ -18,6 +18,7 @@ from qgis.core import (
     QgsWkbTypes,
 )
 
+from . import _inputs
 from .base import DOUBLE, GROUP_DEMAND, PlanXAlgorithm
 from ..engine import demand
 from ..engine import uncertainty
@@ -110,8 +111,10 @@ class ModeSplitAlgorithm(PlanXAlgorithm):
         observed_str = self.parameterAsString(parameters, self.OBSERVED_SHARES, context)
 
         time_fields = [t.strip() for t in mode_times_str.replace(";", ",").split(",") if t.strip()]
-        betas = [float(b.strip()) for b in mode_betas_str.replace(";", ",").split(",") if b.strip()]
-        ascs = [float(a.strip()) for a in mode_ascs_str.replace(";", ",").split(",") if a.strip()]
+        betas = _inputs.parse_number_list(mode_betas_str, "Mode betas", "-0.05, -0.08",
+                                          positive=False)
+        ascs = _inputs.parse_number_list(mode_ascs_str, "Mode constants (ASC)", "0, -0.5",
+                                         positive=False)
 
         K = len(time_fields)
         if len(betas) != K or len(ascs) != K:

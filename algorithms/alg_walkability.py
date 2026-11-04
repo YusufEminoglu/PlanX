@@ -22,6 +22,7 @@ from qgis.core import (
     QgsWkbTypes,
 )
 
+from . import _raster
 from .base import DOUBLE, GROUP_WALK, INT, PlanXAlgorithm
 from . import _units
 from ..engine import graphs, walkability
@@ -245,8 +246,8 @@ class WalkabilityAlgorithm(PlanXAlgorithm):
                 mix[s] = walkability.shannon_mix(areas.values())
             if slope_pct is not None:
                 coords = polylines[s]
-                z0, ok0 = provider.sample(QgsPointXY(*coords[0]), 1)
-                z1, ok1 = provider.sample(QgsPointXY(*coords[-1]), 1)
+                z0, ok0 = _raster.sample_inside(provider, QgsPointXY(*coords[0]), 1)
+                z1, ok1 = _raster.sample_inside(provider, QgsPointXY(*coords[-1]), 1)
                 seg_len = float(graph.edge_len[s]) / per_unit
                 if ok0 and ok1 and seg_len > 0:
                     slope_pct[s] = abs(z1 - z0) / seg_len * 100.0

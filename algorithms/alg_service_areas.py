@@ -25,23 +25,23 @@ from qgis.core import (
 )
 
 from .base import DOUBLE, GROUP_NETWORK, INT, STRING, PlanXAlgorithm
-from . import _units
+from . import _inputs, _units
 from ..engine import graphs, isochrone, paths
 
 ALL_LABEL = "ALL"
 
 
 def parse_breaks(text: str):
-    vals = sorted({float(t) for t in text.replace(";", ",").split(",") if t.strip()})
-    if not vals or any(v <= 0 for v in vals):
-        raise QgsProcessingException(
-            "Breaks must be a comma-separated list of positive numbers, e.g. 250, 500, 1000")
-    return vals
+    """Sorted unique positive breaks; a plain message for anything else."""
+    return sorted(set(_inputs.parse_number_list(
+        text, "Catchment distances / cost breaks", "250, 500, 1000")))
 
 
 class ServiceAreasAlgorithm(PlanXAlgorithm):
     GROUP = GROUP_NETWORK
     ICON = "tool_serviceareas.png"
+    #: Streets by band, polygons and circles by break: ordered categories.
+    RENDER_FIELD = ("band", "break")
     NETWORK = "NETWORK"
     FACILITIES = "FACILITIES"
     FACILITY_ID = "FACILITY_ID"
@@ -87,9 +87,12 @@ class ServiceAreasAlgorithm(PlanXAlgorithm):
             "and summary row per facility (facility label from the "
             "optional ID field); the merged scope (label ALL) always uses "
             "the nearest facility for every street. Cost defaults to "
-            "length in map units; pass a numeric field (e.g. minutes) to "
-            "use travel time and express breaks in that unit (circles then "
-            "read breaks as map units and pedshed loses meaning).\n\n"
+            "length: breaks are then ground metres, converted to the "
+            "layer's own units (a US-feet layer is measured in metres too). "
+            "Pass a numeric field (e.g. minutes) to use travel time and "
+            "express breaks in that unit (circles then read breaks as map "
+            "units and pedshed loses meaning). A NULL, zero or negative "
+            "cost is refused rather than guessed.\n\n"
             "How to read the results\n"
             "- Areas: the real service coverage. Gaps between the circle "
             "and the catchment are streets that LOOK close but are not "
@@ -228,10 +231,21 @@ class ServiceAreasAlgorithm(PlanXAlgorithm):
         # either way: it is a catchment over a circle, both in the same units.
         # See algorithms/_units.py.
         len_scale = 1.0
+        unit = 1.0   # layer units per break unit
         if cost_is_length:
-            len_scale = 1.0 / _units.GroundUnits(
+            unit = _units.GroundUnits(
                 network.sourceCrs(), context.transformContext()
             ).scale(network.sourceExtent())
+            # A metre CRS gives 1 plus ellipsoid rounding noise; using that
+            # noise would push a break just past nodes reached exactly at it
+            # and write zero-length pieces into every edge leaving them.
+            if abs(unit - 1.0) < 1e-6:
+                unit = 1.0
+            len_scale = 1.0 / unit
+            if abs(unit - 1.0) > 0.01:
+                feedback.pushInfo(self.tr(
+                    f"Breaks are ground metres; one metre is {unit:.4g} layer "
+                    "units on this layer, and the breaks are converted."))
         crs = network.sourceCrs()
         f_xy, f_feats = self.source_points(facilities, crs, context.transformContext())
         n_fac = len(f_xy)
@@ -260,7 +274,7 @@ class ServiceAreasAlgorithm(PlanXAlgorithm):
             qf.setGeometry(g)
             sp_index.addFeature(qf)
 
-        max_break = breaks[-1]
+        max_break = breaks[-1] * unit
         entries = []       # per facility: (edge, t, snap_cost_for_budget)
         node_src = []      # allowed endpoint entries across facilities
         node_off = []
@@ -318,6 +332,7 @@ class ServiceAreasAlgorithm(PlanXAlgorithm):
                 scopes.append((labels[i], d_i, [entries[i]], i))
                 feedback.setProgress(int(30.0 * (i + 1) / n_fac))
 
+        self.check_cancel(feedback)
         # --- reach intervals per scope per break (cumulative)
         reach = {}  # (scope_label, break) -> {edge: intervals}
         for si, (lab, dist, ent, _fi) in enumerate(scopes):
@@ -326,7 +341,7 @@ class ServiceAreasAlgorithm(PlanXAlgorithm):
                     break
                 reach[(lab, brk)] = isochrone.reach_intervals(
                     dist, graph.edge_from, graph.edge_to, graph.edge_cost,
-                    brk, entries=ent, reverse_cost=graph.edge_rev_cost,
+                    brk * unit, entries=ent, reverse_cost=graph.edge_rev_cost,
                     directions=graph.edge_direction)
             feedback.setProgress(30 + int(30.0 * (si + 1) / len(scopes)))
 
@@ -375,6 +390,8 @@ class ServiceAreasAlgorithm(PlanXAlgorithm):
                     win = label_all[graph.edge_from[e] if da <= db else graph.edge_to[e]]
                     fac_lab = labels[source_owner[int(win)]] if win >= 0 else ""
                     piece_len = float(graph.edge_len[e]) * (hi - lo) * len_scale
+                    if piece_len < 1e-3:
+                        continue  # a float-noise sliver, not a street piece
                     out = QgsFeature(edge_fields)
                     out.setGeometry(QgsGeometry.fromPolylineXY(
                         [QgsPointXY(x, y) for x, y in arr]))
@@ -410,7 +427,7 @@ class ServiceAreasAlgorithm(PlanXAlgorithm):
                             [g.buffer(buffer_w, 8) for g in pieces])
                     else:
                         pts = list(fac_pts)
-                        step = max(brk / 32.0, 1.0)
+                        step = max(brk * unit / 32.0, 1.0)
                         for g in pieces:
                             dense = g.densifyByDistance(step)
                             pts.extend(QgsPointXY(v.x(), v.y())
@@ -450,7 +467,7 @@ class ServiceAreasAlgorithm(PlanXAlgorithm):
             discs = []
             for i in range(n_fac):
                 disc = QgsGeometry.fromPointXY(
-                    QgsPointXY(*f_xy[i])).buffer(brk, 64)
+                    QgsPointXY(*f_xy[i])).buffer(brk * unit, 64)
                 discs.append(disc)
                 circle_area[(labels[i], brk)] = float(disc.area())
                 if per_facility:
@@ -492,7 +509,7 @@ class ServiceAreasAlgorithm(PlanXAlgorithm):
                     # parameter says - but the length beside it is only a length
                     # when the graph carries distances, and then it is metres.
                     feedback.pushInfo(self.tr(
-                        f"Break {brk:g} (map units): "
+                        f"Break {brk:g} ({'m' if cost_is_length else 'cost units'}): "
                         f"{street_len(lab, brk):.0f} "
                         f"{'m' if cost_is_length else 'cost units'} of street "
                         f"reached, catchment {n_area:.0f}, "

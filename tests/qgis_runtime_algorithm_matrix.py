@@ -4339,7 +4339,29 @@ def _teardown(application):
         pass
 
 
+class _GdalErrorLog:
+    """GDAL error handler that still prints, and remembers raster misreads.
+
+    A sampling tool that asks GDAL for a pixel just outside the raster gets
+    "Access window out of range in RasterIO()" on stderr and a missing value -
+    a run that is green in every cell while the log fills with ~700 errors.
+    Each such message is attributed to the case that was running, and any one
+    of them fails the matrix.
+    """
+
+    def __init__(self):
+        self.case = "fixtures"
+        self.window_errors = []
+
+    def __call__(self, err_class, err_no, message):
+        if err_class >= 2:  # CE_Warning and worse, as GDAL's default handler
+            sys.stderr.write(f"ERROR {err_no}: {message}\n")
+        if "access window out of range" in str(message).lower():
+            self.window_errors.append(self.case)
+
+
 def run_matrix(only=None, verbose=False, keep_work_dir=False):
+    from osgeo import gdal
     from processing.core.Processing import Processing
 
     from planx.provider import PlanXProvider
@@ -4349,6 +4371,8 @@ def run_matrix(only=None, verbose=False, keep_work_dir=False):
     work_dir = tempfile.mkdtemp(prefix="planx_matrix_")
     results = []
     catalog_errors = []
+    gdal_log = _GdalErrorLog()
+    gdal.PushErrorHandler(gdal_log)
     try:
         Processing.initialize()
         provider = PlanXProvider()
@@ -4374,6 +4398,12 @@ def run_matrix(only=None, verbose=False, keep_work_dir=False):
             catalog_errors.append(
                 f"the provider exposes {len(algorithms)} algorithms, "
                 f"expected at least {MIN_EXPECTED_CASE_COUNT}")
+        # A tool without tags is found only by its exact display name: the
+        # toolbox and the Studio dock both search tags() (P11).
+        untagged = sorted(key for key, alg in algorithms.items() if not list(alg.tags()))
+        if untagged:
+            catalog_errors.append(
+                f"{len(untagged)} algorithm(s) have no search tags: {untagged[:5]}")
 
         order = [name for name in RUN_FIRST if name in algorithms]
         order += [name for name in sorted(algorithms) if name not in order]
@@ -4388,6 +4418,7 @@ def run_matrix(only=None, verbose=False, keep_work_dir=False):
         inputs_by_id = {}
         for algorithm_id in order:
             algorithm = algorithms[algorithm_id]
+            gdal_log.case = algorithm_id
             result = CaseResult(algorithm_id, algorithm.displayName())
             out_dir = Path(work_dir) / "outputs" / algorithm_id.split(":")[-1]
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -4595,9 +4626,18 @@ def run_matrix(only=None, verbose=False, keep_work_dir=False):
         # (and, on Windows, half of the fixture directory with it - the GPKGs a
         # live QgsVectorLayer still holds cannot be removed) a few lines after
         # printing where to find it.
+        gdal.PopErrorHandler()
         if not keep_work_dir:
             shutil.rmtree(work_dir, ignore_errors=True)
         _teardown(application)
+
+    if gdal_log.window_errors:
+        by_case = {}
+        for case in gdal_log.window_errors:
+            by_case[case] = by_case.get(case, 0) + 1
+        catalog_errors.append(
+            f"{len(gdal_log.window_errors)} GDAL 'access window out of range' "
+            f"error(s) - a raster read outside its extent: {by_case}")
 
     ok_count = sum(1 for item in results if item.ok)
     payload = {

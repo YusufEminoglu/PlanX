@@ -22,6 +22,7 @@ from qgis.core import (
     QgsWkbTypes,
 )
 
+from . import _raster
 from .base import DOUBLE, GROUP_WALK, INT, PlanXAlgorithm
 from ..engine import comfort
 
@@ -306,7 +307,7 @@ class StreetComfortAlgorithm(PlanXAlgorithm):
             if has_rplus:
                 vals = []
                 for pt_xy in samples_xy:
-                    val, ok = rplus_provider.sample(QgsPointXY(*pt_xy), 1)
+                    val, ok = _raster.sample_inside(rplus_provider, QgsPointXY(*pt_xy), 1)
                     if ok and np.isfinite(val):
                         vals.append(val)
                 rplus_mean[s] = float(np.mean(vals)) if vals else float('nan')
@@ -314,7 +315,7 @@ class StreetComfortAlgorithm(PlanXAlgorithm):
             if has_rminus:
                 vals = []
                 for pt_xy in samples_xy:
-                    val, ok = rminus_provider.sample(QgsPointXY(*pt_xy), 1)
+                    val, ok = _raster.sample_inside(rminus_provider, QgsPointXY(*pt_xy), 1)
                     if ok and np.isfinite(val):
                         vals.append(val)
                 rminus_mean[s] = float(np.mean(vals)) if vals else float('nan')

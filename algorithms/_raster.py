@@ -2,6 +2,8 @@
 """Shared raster I/O helpers for the microclimate algorithms (GDAL)."""
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from osgeo import gdal
@@ -35,6 +37,36 @@ def read_dsm(layer):
     pixel = (abs(gt[1]) + abs(gt[5])) / 2.0
     ds = None
     return arr, gt, proj, pixel
+
+
+def sample_inside(provider, point, band=1):
+    """``provider.sample`` that never reads outside the raster.
+
+    A point outside the extent is answered (nan, False) without asking GDAL,
+    and a point exactly on the east or south edge - inside the closed extent,
+    but at pixel column/row == width/height - is moved half a pixel inward
+    onto the edge pixel. Without this the GDAL provider requested a 1 x 1
+    window just past the raster and printed "Access window out of range in
+    RasterIO()" for every such sample (some 700 lines per matrix run).
+    """
+    from qgis.core import QgsPointXY
+    extent = provider.extent()
+    x, y = float(point.x()), float(point.y())
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return math.nan, False
+    if not (extent.xMinimum() <= x <= extent.xMaximum()
+            and extent.yMinimum() <= y <= extent.yMaximum()):
+        return math.nan, False
+    width, height = provider.xSize(), provider.ySize()
+    if width > 0 and height > 0:
+        px = extent.width() / width
+        py = extent.height() / height
+        if x >= extent.xMaximum() - 1e-6 * px:
+            x = extent.xMaximum() - 0.5 * px
+        if y <= extent.yMinimum() + 1e-6 * py:
+            y = extent.yMinimum() + 0.5 * py
+    value, ok = provider.sample(QgsPointXY(x, y), band)
+    return value, ok
 
 
 def write_raster(path, arr, gt, proj, nodata, dtype=gdal.GDT_Float32):

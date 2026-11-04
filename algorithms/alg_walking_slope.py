@@ -19,6 +19,7 @@ from qgis.core import (
     QgsWkbTypes,
 )
 
+from . import _raster
 from .base import DOUBLE, GROUP_WALK, INT, PlanXAlgorithm, STRING
 from . import _units
 from ..engine import comfort
@@ -158,7 +159,7 @@ class WalkingSlopeAlgorithm(PlanXAlgorithm):
             d = []
             for dist_val in dists:
                 pt = geom.interpolate(dist_val * per_unit).asPoint()
-                val, ok = provider.sample(pt, 1)
+                val, ok = _raster.sample_inside(provider, pt, 1)
                 if ok and np.isfinite(val):
                     z.append(val)
                     d.append(dist_val)

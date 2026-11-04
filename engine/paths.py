@@ -11,9 +11,11 @@ import heapq
 
 import numpy as np
 
-from . import HAS_SCIPY
+from . import HAS_SCIPY, Cancelled
 
 INF = float("inf")
+# Sources per SciPy call when a cancel callback has to be polled.
+_CANCEL_BLOCK = 256
 
 
 def _to_scipy(indptr, adj, weights, n):
@@ -42,19 +44,33 @@ def _heap_dijkstra(indptr, adj, weights, n, source, cutoff=None):
 
 
 def many_to_many(indptr, adj, weights, n, sources, cutoff=None, cancel=None):
-    """Distances from each source to every node: (len(sources), n) array."""
+    """Distances from each source to every node: (len(sources), n) array.
+
+    ``cancel`` (optional callable) is polled between sources (between blocks
+    of ``_CANCEL_BLOCK`` sources on the SciPy path). When it returns True the
+    function raises :class:`engine.Cancelled`; its ``partial`` is the matrix
+    with every row not yet computed filled with ``inf`` (unreachable) - never
+    uninitialised memory - so a half-finished matrix cannot pass for a
+    result.
+    """
     sources = np.asarray(sources, dtype=np.int64)
+    out = np.full((len(sources), n), INF)
     if HAS_SCIPY:
         from scipy.sparse import csgraph
-        return csgraph.dijkstra(
-            _to_scipy(indptr, adj, weights, n),
-            directed=True, indices=sources,
-            limit=INF if cutoff is None else float(cutoff),
-        )
-    out = np.empty((len(sources), n))
+        graph = _to_scipy(indptr, adj, weights, n)
+        limit = INF if cutoff is None else float(cutoff)
+        if cancel is None:
+            return csgraph.dijkstra(graph, directed=True, indices=sources, limit=limit)
+        for start in range(0, len(sources), _CANCEL_BLOCK):
+            if cancel():
+                raise Cancelled(out)
+            block = sources[start:start + _CANCEL_BLOCK]
+            out[start:start + len(block)] = csgraph.dijkstra(
+                graph, directed=True, indices=block, limit=limit)
+        return out
     for i, s in enumerate(sources):
         if cancel is not None and cancel():
-            break
+            raise Cancelled(out)
         out[i] = _heap_dijkstra(indptr, adj, weights, n, int(s), cutoff)
     return out
 

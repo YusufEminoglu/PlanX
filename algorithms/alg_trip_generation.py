@@ -2,9 +2,12 @@
 """Trip Generation algorithm wrapper."""
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from qgis.core import (
+    NULL,
     QgsFeature,
     QgsFeatureSink,
     QgsProcessing,
@@ -12,11 +15,21 @@ from qgis.core import (
     QgsProcessingParameterFeatureSource,
     QgsProcessingParameterField,
     QgsProcessingParameterNumber,
-    QgsWkbTypes,
 )
 
 from .base import DOUBLE, GROUP_DEMAND, PlanXAlgorithm
 from ..engine import demand
+
+
+def _number(value):
+    """``value`` as a finite float, or None for NULL / NaN / text."""
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 class TripGenerationAlgorithm(PlanXAlgorithm):
@@ -100,40 +113,45 @@ class TripGenerationAlgorithm(PlanXAlgorithm):
             base=zones.fields()
         )
 
+        # The zone geometry is kept: Gravity Distribution reads zone positions
+        # from this very layer, and a NoGeometry table broke the documented
+        # Trip Generation -> Gravity chain ("No usable features").
         sink, dest = self.parameterAsSink(
             parameters, self.OUTPUT, context, out_fields,
-            QgsWkbTypes.Type.NoGeometry)
-
-        pop_vals = []
-        jobs_vals = []
-        feats = []
-        for f in zones.getFeatures():
-            feats.append(f)
-            try:
-                p = float(f.attributes()[pop_idx] or 0.0)
-            except (TypeError, ValueError):
-                p = 0.0
-            try:
-                j = float(f.attributes()[jobs_idx] or 0.0)
-            except (TypeError, ValueError):
-                j = 0.0
-            pop_vals.append(p)
-            jobs_vals.append(j)
-
-        P, A = demand.trip_generation(
-            np.array(pop_vals, dtype=np.float64),
-            np.array(jobs_vals, dtype=np.float64),
-            p_rate, a_rate
-        )
+            zones.wkbType(), zones.sourceCrs())
 
         n_base = len(zones.fields())
-        for i, f in enumerate(feats):
+        missing_pop = missing_jobs = 0
+        total_p = total_a = 0.0
+        for f in zones.getFeatures():
             if feedback.isCanceled():
                 break
+            pop = _number(f.attributes()[pop_idx])
+            jobs = _number(f.attributes()[jobs_idx])
+            missing_pop += pop is None
+            missing_jobs += jobs is None
+            # A zone with no population figure gets no production figure - NULL,
+            # not 0 (which reads as "nobody lives here") and not NaN.
+            P, A = demand.trip_generation(
+                np.array([0.0 if pop is None else pop]),
+                np.array([0.0 if jobs is None else jobs]), p_rate, a_rate)
+            prod = NULL if pop is None else round(float(P[0]), 2)
+            attr = NULL if jobs is None else round(float(A[0]), 2)
+            total_p += 0.0 if pop is None else float(P[0])
+            total_a += 0.0 if jobs is None else float(A[0])
             out_feat = QgsFeature(out_fields)
-            out_feat.setAttributes(list(f.attributes())[:n_base] + [round(P[i], 2), round(A[i], 2)])
+            out_feat.setGeometry(f.geometry())
+            out_feat.setAttributes(list(f.attributes())[:n_base] + [prod, attr])
             sink.addFeature(out_feat, QgsFeatureSink.Flag.FastInsert)
 
+        if missing_pop or missing_jobs:
+            feedback.pushWarning(self.tr(
+                f"{missing_pop} zone(s) have a NULL, NaN or non-numeric population "
+                f"and {missing_jobs} a missing jobs value: those productions / "
+                "attractions are left NULL (missing), not counted as zero. Fill "
+                "the inputs to include them."))
+        feedback.pushInfo(self.tr(
+            f"Total productions {total_p:,.0f}; total attractions {total_a:,.0f}."))
         return {self.OUTPUT: dest}
 
     def createInstance(self):

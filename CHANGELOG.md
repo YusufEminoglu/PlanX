@@ -1,5 +1,147 @@
 # Changelog
 
+## [4.23.0] - 2026-11-04
+
+Correct numbers first, then a travel demand chain that runs, failures that
+never read as results, and maps and tools that planners can read and find.
+Angular choice, NACH and NAIN from 4.22.2 and earlier are not comparable with
+this release.
+
+### Corrected space syntax
+- **Space Syntax counted routes that turn back on themselves.** Angular choice
+  was computed on an undirected segment graph, so a shortest path could enter a
+  segment at one end and leave by the same end. A dead-end segment got choice 1
+  instead of 0, and choice and NACH were wrong at every T or X junction with a
+  straight continuation. Choice is now computed over directed segment ends: a
+  route enters a segment at one end and leaves by the other, and a dead-end
+  segment has choice 0. The engine tests check this against routes enumerated
+  by hand and by brute force. Angular total depth and integration are
+  unchanged except where the old graph created ties between routes.
+- **NAIN uses the published normalisation.** NAIN was computed as
+  `(NC + 2)^1.2 / (TD + 2)`; it is now `NC^1.2 / (TD + 2)`, as in Hillier, Yang
+  and Turner (2012), *Journal of Space Syntax* 3(2). This changes every NAIN
+  value.
+- **Faster global analysis.** With SciPy present, global angular analysis is
+  much faster: 3,200 segments took about 7 seconds instead of 45.
+
+### Travel demand chain and gravity warnings
+- **Trip Generation now feeds Gravity Distribution.** Trip Generation wrote a
+  table without geometry that Gravity Distribution refused, although the help
+  told users to chain them. Its output now keeps the zone geometry and runs
+  straight into Gravity Distribution. A NULL or NaN population or jobs value
+  is no longer read as zero trips and no NaN is written: that zone's
+  production or attraction is left NULL, and the run warns with the count.
+- **Gravity Distribution warns instead of losing trips quietly.** A zone that
+  can reach no other zone lost its trips (100 of 200 on the audit fixture) with
+  only an info line; the run now warns with the number of zones and the trips
+  that could not be distributed, and warns separately when the balancing does
+  not converge. Four new outputs report the run: CONVERGED, ITERATIONS,
+  MAX_ERROR and UNDISTRIBUTED_TRIPS.
+- **Power deterrence and zero intrazonal costs.** Power deterrence with a zero
+  intrazonal cost gave every trip to its own zone (intrazonal share 1.0). A
+  zero intrazonal cost is now floored to half the cheapest positive cost
+  leaving that zone.
+
+### Complete GTFS departures
+- **Stop times without a time are counted.** GTFS lets a stop time leave its
+  arrival and departure empty when the stop is not a timepoint. Those rows were
+  skipped, so GTFS Import, Transit Frequency Map and PTAL undercounted
+  departures. Their times are now interpolated between the surrounding
+  timepoints of the same trip, by `shape_dist_traveled` when the feed gives
+  it and evenly by stop count otherwise. Untimed stops before the first or
+  after the last timepoint of a trip cannot be placed and are dropped.
+
+### No silent failures
+- **Network costs.** A NULL or zero value in a cost field silently became the
+  segment length in layer units. A NULL, non-numeric, zero or negative cost is
+  now refused: the run stops and names how many segments are affected, with
+  examples. This applies to every network tool and to Prepare Network. When
+  Prepare Network gets only a forward cost field, the reverse cost now copies
+  it; it used to be the length, so a minutes field got metres in reverse.
+  Service areas no longer write zero-length street pieces at a break.
+- **Cancel means cancel.** Cancelling Space Syntax, PTAL or Gravity
+  Distribution returned a half-computed layer; a cancelled run now raises an
+  error and writes no output. The path search without SciPy no longer leaves
+  rows uninitialised.
+- **Units.** Space syntax radii and service-area breaks were read in map
+  units. On a layer in feet, a radius of 400 meant 400 feet while `len_m`
+  reported 121.9 m. Radii, and breaks when Service Areas routes by length, are
+  now ground metres, converted to the layer's units through its CRS, so a
+  layer in feet is measured correctly. On EPSG:3857 away from the equator the
+  results change, because a map unit there is shorter than a ground metre.
+  A geographic CRS (degrees) is still refused.
+- **Edge cases.** A network that is a single east-west line no longer fails
+  with "no extent". Global space syntax warns from 5,000 segments that the run
+  can be long (about 30 minutes for 20,000 segments).
+- **Plain input errors.** Text such as "ten minutes" in the breaks or "abc"
+  in the radii now gives a plain message naming the parameter instead of a
+  Python traceback. A radius typed as "400m" is read as 400.
+
+### Readable maps
+- The default legend no longer paints high values red for every field. Each
+  field knows whether higher is better or worse, so the best walkability is no
+  longer drawn like a hazard: a high walk score or score is green, a high risk
+  is red. The lowest class is visible. Space Syntax output is styled by NACH at
+  the widest radius, and Service Areas output by its breaks, in order.
+
+### Findability and docks
+- **Search.** All 84 tools had empty search keywords, and the Studio dock
+  matched display names only: "betweenness", "integration", "earthquake",
+  "15 minute" and "bike" found nothing, and "bus" found Network Robustness.
+  Every one of the 84 tools now has keywords, and both the Processing Toolbox
+  and the Studio dock find them. The dock search matches the tool name, group
+  and keywords, ignores case and punctuation, and matches short queries such
+  as "bus" as whole words only.
+- **PlanX Dashboard.** The dashboard dock that the listing promised could not
+  be opened. A "PlanX Dashboard" action now opens it from the PlanX toolbar
+  and the Plugins > PlanX menu, tabbed with the Studio dock, and it
+  disconnects its project signals when it is closed or the plugin is unloaded.
+- **Legibility.** Text and buttons in the Studio and Dashboard docks meet a
+  4.5:1 contrast ratio under the default, Night Mapping and Blend of Gray
+  themes. Settings are stored in the QGIS user profile (`planx/studio/`)
+  instead of the Windows registry, so they move with the profile; settings
+  from earlier versions are copied once and the old store is only read. A
+  "Getting started" entry offers Generate Demo City. The docks fit a
+  1366 x 728 screen, tool tooltips are short, and the rating link names the
+  running version.
+- **Output fields.** Fields have plain aliases instead of names such as
+  "Nain N". Access Score amenity columns use the full layer name (only
+  Shapefile output cuts them to 10 characters), and their alias reads
+  "Minutes to" followed by the layer name.
+- **Rasters.** Tools no longer sample rasters outside their extent, which
+  produced about 710 GDAL "access window out of range" errors in one runtime
+  matrix run.
+
+### Documentation
+- The listing's group counts now sum to 84 (Network Analysis has 8 tools, not
+  9). The README badge and install note say QGIS 3.28, as `metadata.txt` does.
+  The issue tracker points to GitHub issues instead of a GitLab page that
+  returned 404, the release and version badges link to the GitHub repository
+  they read, and each plugin in the ecosystem table links to its own
+  repository. The README adds a section on PlanX as a QGIS 4 home for segment
+  space syntax and offline isochrones, and a units rule.
+- The README reference table lists Liquefaction Screening and Coseismic
+  Landslide Screening, which were missing from it.
+- `docs/METHODS.md` describes the directed angular choice, the corrected NAIN, the demand chain
+  and its warnings, GTFS stop times, network cost handling and units.
+
+### Tests
+- The catalog gates (`tests/smoke_provider_catalog.py`) run outside the
+  monorepo. When the reference manual is not on the machine (no
+  `GEOPHILO_MANUALS` and no portal folder next to the plugins), the nine gates
+  that read it are reported as skipped with the reason, and the eight that read
+  only the plugin still run. If `GEOPHILO_MANUALS` is set and the file is
+  missing, the gates fail. The group-order gate was split so its plugin half
+  always runs.
+- Two mutations that survived before are now caught: one that wipes input
+  attributes from outputs (caught by the new output tests) and an unweighted
+  second 2SFCA step (caught by the engine tests).
+- New QGIS tests cover output attributes, styling, aliases and search keywords
+  (`tests/test_outputs_qgis.py`, 53 checks) and the docks
+  (`tests/test_docks_qgis.py`, 8 checks). The engine suite has 877 checks.
+  The runtime matrix runs 91 cases and now fails on any GDAL "access window
+  out of range" error and on any tool without search keywords.
+
 ## [4.22.2] - 2026-10-27
 
 - Hub listing text rewritten; author Geophilo; university affiliation removed; documentation links use the standard geophilo.com pages (manual.html, guide/); manual HTML no longer ships in the plugin package.
