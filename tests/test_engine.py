@@ -2019,6 +2019,17 @@ check("seismic: newer design levels are safer at the same shaking",
       > float(seismic.damage_probabilities(0.5, "low", "C1M")["complete"].ravel()[0])
       > float(seismic.damage_probabilities(0.5, "moderate", "C1M")["complete"].ravel()[0])
       > float(seismic.damage_probabilities(0.5, "high", "C1M")["complete"].ravel()[0]))
+# A scalar level and type with an array of intensities must give one result per
+# intensity, identical to passing the level and type arrays explicitly.
+_probs_scalar = seismic.damage_probabilities(_im, "pre", "C1M")
+check("seismic: scalar level/type broadcast against an array of intensities",
+      all(_probs_scalar[state].shape == _im.shape
+          and np.allclose(_probs_scalar[state], _probs[state])
+          for state in seismic.DAMAGE_STATES))
+_probs_mixed = seismic.damage_probabilities(0.4, np.array(["pre", "high"]), "C1M")
+check("seismic: scalar intensity broadcasts against a level array",
+      _probs_mixed["complete"].shape == (2,)
+      and float(_probs_mixed["complete"][0]) > float(_probs_mixed["complete"][1]))
 check("seismic: zero and null ground motion mean no damage",
       close(float(seismic.damage_probabilities(0.0, "pre", "C1M")["none"].ravel()[0]), 1.0)
       and close(float(seismic.damage_probabilities(float("nan"), "pre", "C1M")["none"].ravel()[0]), 1.0))

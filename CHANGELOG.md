@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **Seismic damage probabilities with a single building type.** Passing a
+  scalar design level or building type together with an array of ground
+  motions (or the reverse) broadcast the intensities against the four damage
+  states instead of the buildings, and raised a shape error or mixed values
+  across buildings. The intensity, level and type arrays are now broadcast
+  per building first. Results for inputs that already had matching shapes
+  are unchanged.
+
 ## [4.23.0] - 2026-11-04
 
 Correct numbers first, then a travel demand chain that runs, failures that

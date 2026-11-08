@@ -467,11 +467,17 @@ def damage_probabilities(im, design_levels, building_types,
     broadcastable against the level/type arrays. Returns a dict keyed by
     every entry of ``DAMAGE_STATES`` whose values sum to 1 per building.
     """
-    medians = damage_medians(design_levels, building_types)
+    # Broadcast the intensity against the per-building level and type arrays
+    # first, so a scalar type with an array of PGAs (or the reverse) lines up
+    # building by building instead of against the damage-state axis.
+    levels, types, im_arr = np.broadcast_arrays(
+        np.asarray(design_levels), np.asarray(building_types),
+        np.asarray(im, dtype=np.float64))
+    medians = damage_medians(levels, types)
     # A null or negative ground motion is no demand, not a domain error, and
     # it must not propagate NaN into the result. The wrapper counts how many
     # buildings arrived without a usable PGA so the fallback is visible.
-    demand = np.maximum(np.nan_to_num(np.asarray(im, dtype=np.float64), nan=0.0,
+    demand = np.maximum(np.nan_to_num(im_arr, nan=0.0,
                                       posinf=0.0, neginf=0.0), _PGA_FLOOR)
     exceedance = normal_cdf(np.log(demand / medians) / float(beta))   # (4,)+shape
 
