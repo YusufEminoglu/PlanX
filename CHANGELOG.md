@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [4.23.1] - 2026-11-11
 
 ### Fixed
 - **Seismic damage probabilities with a single building type.** Passing a
