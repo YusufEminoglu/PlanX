@@ -1,5 +1,9 @@
 # Changelog
 
+## [4.23.2] - 2026-11-13
+
+- Source code and issue tracker links (repository, tracker) now point to the public GitLab repository: https://gitlab.com/geophilo1/planx
+
 ## [4.23.1] - 2026-11-11
 
 ### Fixed
