@@ -38,6 +38,10 @@
   PlanX provenance, its field aliases overwritten (a custom "My cost label"
   became "Cost") and a graduated style. Only the run's own outputs are
   decorated now.
+- **One NaN no longer spoils the plan scores.** A single NaN access score or
+  density value (a GeoPackage REAL can hold one) made the Dashboard cards, the
+  Plan Performance Index, Scenario Snapshot and the Batch Plan Auditor read
+  "nan". Non-finite and non-numeric values are now skipped like NULLs.
 
 ## [4.23.2] - 2026-11-13
 

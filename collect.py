@@ -8,6 +8,8 @@ of ``engine.report``. Imports only ``qgis.core`` - safe headless.
 """
 from __future__ import annotations
 
+import math
+
 from qgis.core import QgsVectorLayer
 
 from .engine.report import SIGNATURES
@@ -35,6 +37,20 @@ def auto_detect(project) -> dict:
     return found
 
 
+def finite_number(value):
+    """``value`` as a finite float, or None for NULL, text, NaN and infinity.
+
+    One NaN score (a GPKG REAL can hold one, a join can produce one) used to
+    turn the mean, the Plan Performance Index and every snapshot metric built
+    on it into "nan".
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def layer_rows(layer, names: dict) -> list:
     """Read fields of a vector layer into plain dict rows (missing -> None)."""
     idx = {key: layer.fields().lookupField(fname) for key, fname in names.items()}
@@ -58,10 +74,10 @@ def collect(layers: dict):
         idx = lyr.fields().lookupField("score")
         scores, points = [], []
         for f in lyr.getFeatures():
-            try:
-                scores.append(float(f.attributes()[idx]))
-            except (TypeError, ValueError):
+            score = finite_number(f.attributes()[idx])
+            if score is None:
                 continue
+            scores.append(score)
             g = f.geometry()
             if g is not None and not g.isEmpty():
                 p = g.pointOnSurface().asPoint()
@@ -78,7 +94,7 @@ def collect(layers: dict):
             "balance_m2": "balance_m2", "status": "status"})
         for r in balance:
             for k in ("area_m2", "m2_per_capita", "required_m2", "balance_m2"):
-                r[k] = float(r[k] or 0.0)
+                r[k] = finite_number(r[k]) or 0.0
             r["status"] = str(r["status"] or "")
     lyr = layers.get("facilities")
     if lyr is not None:
@@ -102,10 +118,9 @@ def collect(layers: dict):
         idx = lyr.fields().lookupField("dens_ha")
         values = []
         for f in lyr.getFeatures():
-            try:
-                values.append(float(f.attributes()[idx]))
-            except (TypeError, ValueError):
-                continue
+            value = finite_number(f.attributes()[idx])
+            if value is not None:
+                values.append(value)
         if values:
             density = {"values": values}
     return access, balance, adequacy, density

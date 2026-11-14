@@ -647,6 +647,36 @@ def check_dashboard_live_cards():
         _flush()
 
 
+@check("dashboard: a NaN or text score is skipped, the cards never read 'nan'")
+def check_dashboard_nan_scores():
+    from qgis.core import QgsProject
+    from qgis.PyQt.QtWidgets import QLabel
+    from planx.collect import collect
+    from planx.dashboard_dock import PlanXDashboardDock
+    layer = _layer("access_nan", ("score", "n_reach"), [(50.0, 1.0), (float("nan"), 2.0), (70.0, 3.0)])
+    access, _balance, _adequacy, density = collect({"access": layer})
+    if access is None or access["scores"] != [50.0, 70.0] or len(access["points"]) != 2:
+        raise AssertionError(f"NaN score not skipped: {access}")
+    iface = FakeIface()
+    dock = PlanXDashboardDock(iface)
+    dock.show()
+    try:
+        QgsProject.instance().addMapLayer(layer)
+        _flush()
+        dock.refresh()
+        values = [w.text() for w in dock.findChildren(QLabel) if w.objectName() == "planxCardValue"]
+        if not values or any("nan" in v.lower() for v in values) or "60" not in values:
+            raise AssertionError(f"card values: {values}")
+    finally:
+        dock.teardown()
+        dock.close()
+        dock.deleteLater()
+        QgsProject.instance().clear()
+        _flush()
+        iface.window.deleteLater()
+        _flush()
+
+
 @check("dashboard reachable from a PlanX action; plugin unload leaves nothing behind")
 def check_dashboard_action_and_unload():
     from qgis.core import QgsProject
@@ -745,7 +775,7 @@ def main():
 
         for func in (check_settings, check_search, check_contrast, check_live_theme_switch, check_widths,
                      check_text_and_links, check_studio_follows_active_layer,
-                     check_dashboard_disconnect, check_dashboard_live_cards,
+                     check_dashboard_disconnect, check_dashboard_live_cards, check_dashboard_nan_scores,
                      check_dashboard_action_and_unload):
             func()
         if REFUSED:
