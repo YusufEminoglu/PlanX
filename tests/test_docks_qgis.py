@@ -538,6 +538,71 @@ def check_dashboard_disconnect():
     _flush()
 
 
+@check("studio: 'only tools for the active layer' follows the active layer; workflow steps by name")
+def check_studio_follows_active_layer():
+    from unittest.mock import patch
+    from qgis.PyQt.QtCore import QObject, pyqtSignal
+
+    class LayerSignals(QObject):
+        currentLayerChanged = pyqtSignal(object)
+
+    class LayerIface(FakeIface):
+        def __init__(self):
+            super().__init__()
+            self.signals = LayerSignals()
+            self.currentLayerChanged = self.signals.currentLayerChanged
+            self.layer = None
+
+        def activeLayer(self):  # noqa: N802 - QGIS API
+            return self.layer
+
+    def shown_ids(dock):
+        ids = set()
+        for index in range(dock.tree.topLevelItemCount()):
+            parent = dock.tree.topLevelItem(index)
+            if parent.text(0) in ("Getting started", "★ Favorites", "↻ Recent"):
+                continue
+            for child_index in range(parent.childCount()):
+                child = parent.child(child_index)
+                if not child.isHidden():
+                    ids.add(child.data(0, 256))  # Qt.UserRole
+        return ids
+
+    iface = LayerIface()
+    dock = _studio(iface)
+    try:
+        points_layer = _layer("pts", ("v",), [(1.0,)])
+        lines_layer = _layer("net", ("v",), [], geometry="LineString")
+        iface.layer = points_layer
+        dock.compatible_only.setChecked(True)
+        on_points = shown_ids(dock)
+        iface.layer = lines_layer
+        iface.currentLayerChanged.emit(lines_layer)
+        _flush()
+        on_lines = shown_ids(dock)
+        if "planx:spacesyntax" in on_points:
+            raise AssertionError("space syntax (a line-network tool) offered for a point layer")
+        if "planx:spacesyntax" not in on_lines:
+            raise AssertionError("switching the active layer to lines did not bring space syntax back "
+                                 f"({len(on_points)} tools before, {len(on_lines)} after)")
+        iface.bar.reset_mock()
+        import types
+        fake_processing = types.SimpleNamespace(execAlgorithmDialog=lambda *_args, **_kwargs: None)
+        with patch.dict(sys.modules, {"processing": fake_processing}):
+            dock.workflow_combo.setCurrentIndex(0)
+            dock._launch_workflow()
+        messages = " ".join(str(call.args[1]) for call in iface.bar.pushInfo.call_args_list)
+        if "Prepare Network" not in messages or "planx:" in messages:
+            raise AssertionError(f"workflow step message is not a tool name: {messages!r}")
+    finally:
+        if hasattr(dock, "teardown"):
+            dock.teardown()
+        dock.deleteLater()
+        _flush()
+        iface.window.deleteLater()
+        _flush()
+
+
 @check("dashboard: cards follow layers added and removed without pressing Refresh")
 def check_dashboard_live_cards():
     from qgis.core import QgsProject
@@ -679,7 +744,8 @@ def main():
         QgsApplication.processingRegistry().addProvider(PROVIDERS[-1])
 
         for func in (check_settings, check_search, check_contrast, check_live_theme_switch, check_widths,
-                     check_text_and_links, check_dashboard_disconnect, check_dashboard_live_cards,
+                     check_text_and_links, check_studio_follows_active_layer,
+                     check_dashboard_disconnect, check_dashboard_live_cards,
                      check_dashboard_action_and_unload):
             func()
         if REFUSED:

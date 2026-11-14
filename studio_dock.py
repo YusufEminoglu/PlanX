@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import configparser
+import contextlib
 import json
 import os
 import re
@@ -14,7 +15,7 @@ from qgis.PyQt.QtWidgets import (
     QLineEdit, QMenu, QPushButton, QSizePolicy, QStyle, QStyleOptionComboBox,
     QStylePainter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
-from qgis.core import QgsApplication, QgsSettings
+from qgis.core import QgsApplication, QgsSettings, QgsVectorLayer
 
 from .algorithms.base import DOC_BASE_URL
 
@@ -183,6 +184,52 @@ def first_sentence(text, limit=160):
     if len(sentence) > limit:
         sentence = sentence[:limit - 1].rsplit(" ", 1)[0] + "…"
     return sentence
+
+
+# --------------------------------------------------------------------------- #
+# "Only tools for the active layer"
+# --------------------------------------------------------------------------- #
+#: QgsProcessing.SourceType values, as plain ints on Qt5 and Qt6 alike.
+_ANY_GEOMETRY, _POINT, _LINE, _POLYGON, _TABLE = -1, 0, 1, 2, 5
+#: Qgis.GeometryType / QgsWkbTypes.GeometryType: no geometry at all.
+_NULL_GEOMETRY = 4
+
+
+def _as_int(value):
+    return int(getattr(value, "value", value))
+
+
+def source_accepts_layer(parameter, layer):
+    """True when a vector-source parameter can take ``layer``.
+
+    ``checkValueIsAcceptable`` only asks whether the value *is* a vector
+    layer: a point layer passes for a parameter that wants lines, so the
+    filter used to hide nothing. The parameter's geometry types decide.
+    """
+    if not parameter.checkValueIsAcceptable(layer):
+        return False
+    if not isinstance(layer, QgsVectorLayer):
+        return True
+    wanted = {_as_int(item) for item in parameter.dataTypes()}
+    if not wanted or (_ANY_GEOMETRY in wanted and _TABLE in wanted):
+        return True
+    geometry = _as_int(layer.geometryType())
+    if geometry == _NULL_GEOMETRY:
+        return _TABLE in wanted
+    if geometry in (_POINT, _LINE, _POLYGON):
+        return bool(wanted & {_ANY_GEOMETRY, _TABLE, geometry})
+    return bool(wanted & {_ANY_GEOMETRY, _TABLE})
+
+
+def tool_fits_layer(alg, layer):
+    """True when one of the tool's vector inputs can take ``layer`` (or the
+    tool has none, or no layer is active)."""
+    if layer is None:
+        return True
+    source_params = [item for item in alg.parameterDefinitions() if hasattr(item, "dataTypes")]
+    if not source_params:
+        return True
+    return any(source_accepts_layer(parameter, layer) for parameter in source_params)
 
 
 # --------------------------------------------------------------------------- #
@@ -411,6 +458,30 @@ class PlanXStudioDock(QDockWidget):
         self.apply_theme()
         self.setWidget(body)
         self._populate()
+        self._layer_signal = None
+        self._connect_active_layer()
+
+    # "Only tools for the active layer" has to follow the active layer: the
+    # list was filtered once, when the box was ticked, and then kept showing
+    # the tools for whichever layer had been active at that moment.
+    def _connect_active_layer(self):
+        signal = getattr(self.iface, "currentLayerChanged", None)
+        if signal is None or self._layer_signal is not None:
+            return
+        with contextlib.suppress(TypeError, RuntimeError, AttributeError):
+            signal.connect(self._on_active_layer_changed)
+            self._layer_signal = signal
+
+    def _on_active_layer_changed(self, *_args):
+        if self.compatible_only.isChecked():
+            self._populate()
+
+    def teardown(self):
+        """Stop following the active layer; called on plugin unload."""
+        signal, self._layer_signal = self._layer_signal, None
+        if signal is not None:
+            with contextlib.suppress(TypeError, RuntimeError):
+                signal.disconnect(self._on_active_layer_changed)
 
     def apply_theme(self):
         self._dark = is_dark_theme()
@@ -491,13 +562,7 @@ class PlanXStudioDock(QDockWidget):
         parent.setExpanded(True)
 
     def _compatible(self, alg):
-        layer = self.iface.activeLayer()
-        if layer is None:
-            return True
-        source_params = [item for item in alg.parameterDefinitions() if hasattr(item, "dataTypes")]
-        if not source_params:
-            return True
-        return any(parameter.checkValueIsAcceptable(layer) for parameter in source_params)
+        return tool_fits_layer(alg, self.iface.activeLayer())
 
     def _launch(self, item, _column):
         alg_id = item.data(0, Qt.ItemDataRole.UserRole)
@@ -539,13 +604,20 @@ class PlanXStudioDock(QDockWidget):
         processing.execAlgorithmDialog(alg_id, dict(TOOL_PRESETS.get(alg_id, {})))
 
     def _launch_workflow(self):
-        import processing
         workflow = self.workflow_combo.currentText()
-        for index, alg_id in enumerate(GUIDED_WORKFLOWS.get(workflow, ())):
-            parameters = dict(TOOL_PRESETS.get(alg_id, {}))
-            self.iface.messageBar().pushInfo("PlanX", f"Step {index + 1}/{len(GUIDED_WORKFLOWS[workflow])}: {alg_id}")
-            if processing.execAlgorithmDialog(alg_id, parameters) is None:
-                break
+        steps = GUIDED_WORKFLOWS.get(workflow, ())
+        registry = QgsApplication.processingRegistry()
+        try:
+            import processing
+            for index, alg_id in enumerate(steps):
+                alg = registry.algorithmById(alg_id)
+                name = alg.displayName() if alg is not None else alg_id
+                self.iface.messageBar().pushInfo(
+                    "PlanX", f"{workflow} - step {index + 1} of {len(steps)}: {name}")
+                if processing.execAlgorithmDialog(alg_id, dict(TOOL_PRESETS.get(alg_id, {}))) is None:
+                    break
+        except Exception as exc:  # a broken step must not leave an exception in a Qt slot
+            self.iface.messageBar().pushWarning("PlanX", f"Could not open the workflow step: {exc}")
 
     def _filter(self, text):
         query = text.strip()

@@ -23,6 +23,15 @@
   found yet" until Refresh; when the selected layer was removed, its cards
   stayed on screen. The cards now update as layers come and go, and removing
   the selected layer falls back to another matching layer instead of none.
+- **"Only tools for the active layer" in PlanX Studio now filters.** The
+  check accepted any vector layer for any vector input, so with a point layer
+  active every tool stayed in the list, and the list never changed when
+  another layer became active. Tools are now matched on the geometry type
+  their inputs take (with a point layer 60 of the 84 tools remain, with a
+  table without geometry 21), and the list follows the active layer.
+- **Guided workflows name their steps.** The message bar showed internal ids
+  such as `planx:preparenetwork`; it now shows the workflow and the tool name,
+  and a step that cannot open gives a message instead of a Python error.
 
 ## [4.23.2] - 2026-11-13
 
