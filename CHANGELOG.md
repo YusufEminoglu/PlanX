@@ -32,6 +32,12 @@
 - **Guided workflows name their steps.** The message bar showed internal ids
   such as `planx:preparenetwork`; it now shows the workflow and the tool name,
   and a step that cannot open gives a message instead of a Python error.
+- **Other layers are left alone.** When a PlanX tool finished, it styled
+  every layer that had appeared in the project while it ran, not only its own
+  outputs: a layer the user opened meanwhile, or another tool's result, got
+  PlanX provenance, its field aliases overwritten (a custom "My cost label"
+  became "Cost") and a graduated style. Only the run's own outputs are
+  decorated now.
 
 ## [4.23.2] - 2026-11-13
 

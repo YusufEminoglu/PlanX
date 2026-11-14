@@ -365,9 +365,16 @@ class PlanXAlgorithm(QgsProcessingAlgorithm):
 
     def postProcessAlgorithm(self, context, feedback):
         store = context.temporaryLayerStore()
-        candidates = {}
-        candidates.update(store.mapLayers())
-        candidates.update(QgsProject.instance().mapLayers())
+        # This run's outputs: the temporary store, plus any project layer QGIS
+        # was asked to load as a result. Every other layer that appeared in
+        # the project while the tool ran (one the user added, another tool's
+        # result) is not ours: decorating it stamped PlanX provenance on it,
+        # replaced its field aliases and restyled it.
+        to_load = set(context.layersToLoadOnCompletion())
+        candidates = dict(store.mapLayers())
+        for layer_id, layer in QgsProject.instance().mapLayers().items():
+            if layer_id in to_load:
+                candidates[layer_id] = layer
         for layer_id, layer in candidates.items():
             if layer_id in self._planx_existing_layers or layer is None:
                 continue

@@ -248,6 +248,40 @@ def test_gtfs_overnight_and_unplaced_stops(tmp):
     check("transit access runs on a feed with a stop that has no coordinates", ok, detail)
 
 
+class _AddsLayerMidRun(Feedback):
+    """Adds an unrelated layer to the project the first time the tool logs,
+    as a user (or another tool) does while a long run is going."""
+
+    def __init__(self, layer):
+        super().__init__()
+        self.layer = layer
+
+    def pushInfo(self, text):  # noqa: N802 - QGIS API
+        if self.layer is not None:
+            QgsProject.instance().addMapLayer(self.layer)
+            self.layer = None
+        super().pushInfo(text)
+
+
+def test_unrelated_layer_untouched(tmp):
+    feed = os.path.join(tmp, "plain_feed.zip")
+    _write_gtfs(feed, [(29.0, 41.0), (29.001, 41.001)])
+    user = points("EPSG:32635", [(0, 0), (10, 0), (20, 0)], fields="cost:double&field=risk_index:double",
+                  attrs=[[1.0, 0.1], [2.0, 0.5], [3.0, 0.9]], name="user layer")
+    user.setFieldAlias(0, "My cost label")
+    renderer_before = user.renderer().type()
+    fb = _AddsLayerMidRun(user)
+    run("planx:gtfsimport", {"FILE": feed, "DAY": "20260302", "OUT_STOPS": "memory:", "OUT_ROUTES": "memory:"}, fb)
+    added = fb.layer is None
+    tagged = user.customProperty("planx/algorithm_id")
+    alias = user.attributeAlias(0)
+    renderer_after = user.renderer().type()
+    QgsProject.instance().removeMapLayer(user.id())
+    check("a layer added to the project during a run keeps its aliases, style and no PlanX provenance",
+          added and not tagged and alias == "My cost label" and renderer_after == renderer_before,
+          f"added={added}; provenance={tagged!r}; alias={alias!r}; renderer {renderer_before}->{renderer_after}")
+
+
 # --------------------------------------------------------------------------- #
 def test_attributes_preserved():
     """Input attributes, NULL included, reach every output type (kills M3)."""
@@ -671,7 +705,7 @@ def main():
         lambda: test_cancel_raises(tmp), test_feet_crs, test_friendly_errors, test_one_line_extent,
         test_legend_direction, test_space_syntax_and_service_area_styling,
         test_aliases_and_amenity_names, test_tags, lambda: test_no_gdal_window_errors(tmp),
-        lambda: test_gtfs_overnight_and_unplaced_stops(tmp),
+        lambda: test_gtfs_overnight_and_unplaced_stops(tmp), lambda: test_unrelated_layer_untouched(tmp),
     ]
     for test in tests:
         try:
