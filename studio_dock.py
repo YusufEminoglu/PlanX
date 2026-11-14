@@ -15,7 +15,7 @@ from qgis.PyQt.QtWidgets import (
     QLineEdit, QMenu, QPushButton, QSizePolicy, QStyle, QStyleOptionComboBox,
     QStylePainter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
-from qgis.core import QgsApplication, QgsSettings, QgsVectorLayer
+from qgis.core import QgsApplication, QgsRasterLayer, QgsSettings, QgsVectorLayer
 
 from .algorithms.base import DOC_BASE_URL
 
@@ -190,13 +190,26 @@ def first_sentence(text, limit=160):
 # "Only tools for the active layer"
 # --------------------------------------------------------------------------- #
 #: QgsProcessing.SourceType values, as plain ints on Qt5 and Qt6 alike.
-_ANY_GEOMETRY, _POINT, _LINE, _POLYGON, _TABLE = -1, 0, 1, 2, 5
+_MAP_LAYER, _ANY_GEOMETRY, _POINT, _LINE, _POLYGON, _RASTER, _TABLE = -2, -1, 0, 1, 2, 3, 5
 #: Qgis.GeometryType / QgsWkbTypes.GeometryType: no geometry at all.
 _NULL_GEOMETRY = 4
 
 
 def _as_int(value):
     return int(getattr(value, "value", value))
+
+
+def _vector_fits(wanted, layer):
+    """True when a vector ``layer`` has a geometry type in ``wanted``
+    (a set of SourceType ints)."""
+    if not wanted or _MAP_LAYER in wanted or (_ANY_GEOMETRY in wanted and _TABLE in wanted):
+        return True
+    geometry = _as_int(layer.geometryType())
+    if geometry == _NULL_GEOMETRY:
+        return _TABLE in wanted
+    if geometry in (_POINT, _LINE, _POLYGON):
+        return bool(wanted & {_ANY_GEOMETRY, _TABLE, geometry})
+    return bool(wanted & {_ANY_GEOMETRY, _TABLE})
 
 
 def source_accepts_layer(parameter, layer):
@@ -210,26 +223,43 @@ def source_accepts_layer(parameter, layer):
         return False
     if not isinstance(layer, QgsVectorLayer):
         return True
-    wanted = {_as_int(item) for item in parameter.dataTypes()}
-    if not wanted or (_ANY_GEOMETRY in wanted and _TABLE in wanted):
-        return True
-    geometry = _as_int(layer.geometryType())
-    if geometry == _NULL_GEOMETRY:
-        return _TABLE in wanted
-    if geometry in (_POINT, _LINE, _POLYGON):
-        return bool(wanted & {_ANY_GEOMETRY, _TABLE, geometry})
-    return bool(wanted & {_ANY_GEOMETRY, _TABLE})
+    return _vector_fits({_as_int(item) for item in parameter.dataTypes()}, layer)
+
+
+def _input_accepts_layer(parameter, layer):
+    """True when a layer input of any kind (vector source, raster, list of
+    layers) can take ``layer``."""
+    kind = parameter.type()
+    if kind == "raster":
+        return isinstance(layer, QgsRasterLayer)
+    if kind == "multilayer":
+        wanted = _as_int(parameter.layerType())
+        if wanted == _MAP_LAYER:
+            return True
+        if wanted == _RASTER:
+            return isinstance(layer, QgsRasterLayer)
+        return isinstance(layer, QgsVectorLayer) and _vector_fits({wanted}, layer)
+    return source_accepts_layer(parameter, layer)
+
+
+def _is_layer_input(parameter):
+    return hasattr(parameter, "dataTypes") or parameter.type() in ("raster", "multilayer")
 
 
 def tool_fits_layer(alg, layer):
-    """True when one of the tool's vector inputs can take ``layer`` (or the
-    tool has none, or no layer is active)."""
+    """True when one of the tool's layer inputs can take ``layer`` (or the
+    tool has none, or no layer is active).
+
+    Raster inputs and lists of layers count too: with a DEM active the
+    viewshed and walking-slope tools stay listed, and with a point layer
+    active the raster-only tools (sun hours, sky view factor) drop out.
+    """
     if layer is None:
         return True
-    source_params = [item for item in alg.parameterDefinitions() if hasattr(item, "dataTypes")]
-    if not source_params:
+    inputs = [item for item in alg.parameterDefinitions() if _is_layer_input(item)]
+    if not inputs:
         return True
-    return any(source_accepts_layer(parameter, layer) for parameter in source_params)
+    return any(_input_accepts_layer(parameter, layer) for parameter in inputs)
 
 
 # --------------------------------------------------------------------------- #

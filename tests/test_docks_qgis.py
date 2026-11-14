@@ -585,6 +585,26 @@ def check_studio_follows_active_layer():
         if "planx:spacesyntax" not in on_lines:
             raise AssertionError("switching the active layer to lines did not bring space syntax back "
                                  f"({len(on_points)} tools before, {len(on_lines)} after)")
+        if "planx:sunhours" in on_points:
+            raise AssertionError("sun hours (a raster-only tool) offered for a point layer")
+        from osgeo import gdal
+        from qgis.core import QgsRasterLayer
+        dem_path = os.path.join(tempfile.mkdtemp(prefix="planx-dem-", dir=PROFILE), "dem.tif")
+        dem = gdal.GetDriverByName("GTiff").Create(dem_path, 4, 4, 1, gdal.GDT_Float32)
+        dem.SetGeoTransform([500000.0, 10.0, 0.0, 4500040.0, 0.0, -10.0])
+        dem = None
+        raster_layer = QgsRasterLayer(dem_path, "dem")
+        if not raster_layer.isValid():
+            raise AssertionError("test DEM did not load")
+        iface.layer = raster_layer
+        iface.currentLayerChanged.emit(raster_layer)
+        _flush()
+        on_raster = shown_ids(dock)
+        if not {"planx:viewshed", "planx:walkingslope", "planx:sunhours"} <= on_raster:
+            raise AssertionError("tools that take a raster (and a vector) were hidden with a DEM "
+                                 f"active: {sorted(on_raster)}")
+        if "planx:spacesyntax" in on_raster:
+            raise AssertionError("space syntax (a line-network tool) offered for a raster layer")
         iface.bar.reset_mock()
         import types
         fake_processing = types.SimpleNamespace(execAlgorithmDialog=lambda *_args, **_kwargs: None)
