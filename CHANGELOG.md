@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [4.24.0] - 2026-11-14
 
 ### Fixed
 - Night trips across midnight are counted on the day they run. A trip the feed
