@@ -3,45 +3,47 @@
 ## [Unreleased]
 
 ### Fixed
-- **Night trips across midnight.** A trip the feed lists at 25:10 under
-  Monday's service runs at 01:10 on Tuesday, but Transit Frequency Map, PTAL
-  and Transit Travel-Time Access only read the chosen day's own services, so
-  a 00:00-02:00 window or a 00:30 departure missed it. The previous day's
-  trips still running after midnight are now carried onto the chosen day's
-  clock. A day with no service of its own (Saturday on a weekday-only feed)
-  is no longer refused when such night trips run on it; the run warns
-  instead. GTFS Import keeps its per-service-day summary and now counts that
-  day's own trips after 30:00 as well.
-- **GTFS stops without coordinates.** GTFS allows generic nodes and boarding
-  areas with no position. Transit Travel-Time Access stopped with a Python
-  error ("cannot convert float NaN to integer") on such a feed, and one such
-  stop sent every network snap to a slow fallback. They are now skipped for
-  walking, written without geometry by GTFS Import and Transit Frequency
-  Map, and counted in the log.
-- **Dashboard cards follow the project.** When a tool's output was added,
-  the PlanX Dashboard selected it but kept showing "No PlanX output layers
-  found yet" until Refresh; when the selected layer was removed, its cards
-  stayed on screen. The cards now update as layers come and go, and removing
-  the selected layer falls back to another matching layer instead of none.
-- **"Only tools for the active layer" in PlanX Studio now filters.** The
-  check accepted any vector layer for any vector input, so with a point layer
-  active every tool stayed in the list, and the list never changed when
-  another layer became active. Tools are now matched on the geometry type
-  their inputs take (with a point layer 60 of the 84 tools remain, with a
-  table without geometry 21), and the list follows the active layer.
-- **Guided workflows name their steps.** The message bar showed internal ids
-  such as `planx:preparenetwork`; it now shows the workflow and the tool name,
-  and a step that cannot open gives a message instead of a Python error.
-- **Other layers are left alone.** When a PlanX tool finished, it styled
-  every layer that had appeared in the project while it ran, not only its own
-  outputs: a layer the user opened meanwhile, or another tool's result, got
-  PlanX provenance, its field aliases overwritten (a custom "My cost label"
-  became "Cost") and a graduated style. Only the run's own outputs are
-  decorated now.
-- **One NaN no longer spoils the plan scores.** A single NaN access score or
-  density value (a GeoPackage REAL can hold one) made the Dashboard cards, the
-  Plan Performance Index, Scenario Snapshot and the Batch Plan Auditor read
-  "nan". Non-finite and non-numeric values are now skipped like NULLs.
+- Night trips across midnight are counted on the day they run. A trip the feed
+  lists at 25:10 under Monday's service runs at 01:10 on Tuesday, but Transit
+  Frequency Map, PTAL and Transit Travel-Time Access only read the chosen
+  day's own services, so a 00:00-02:00 window or a 00:30 departure missed it.
+  The previous day's trips still running after midnight are now carried onto
+  the chosen day's clock. A day with no service of its own (Saturday on a
+  weekday-only feed) is no longer refused when such night trips run on it;
+  the run warns instead. GTFS Import keeps its per-service-day summary and now
+  also counts that day's own trips listed after 30:00.
+- GTFS stops without coordinates (generic nodes and boarding areas, which
+  GTFS allows) no longer stop Transit Travel-Time Access with a Python error,
+  and one such stop no longer sends every network snap to a slow fallback.
+  They are skipped for walking, written without geometry by GTFS Import and
+  Transit Frequency Map, and counted in the log.
+- A GTFS file that is not UTF-8, or a damaged zip member, now gives an error
+  that names the file (for example "stops.txt is not UTF-8 text") instead of
+  a bare codec or zlib message. The feed zip is closed when a feed is
+  refused, so on Windows it can be replaced or deleted straight away.
+- The PlanX Dashboard cards follow the project. A new tool output was
+  selected in the list while the cards still read "No PlanX output layers
+  found yet" until Refresh, and the cards of a removed layer stayed on
+  screen. Removing the selected layer now falls back to another matching
+  layer.
+- "Only tools for the active layer" in PlanX Studio now filters. Any vector
+  layer passed for any vector input, so with a point layer active every tool
+  stayed listed, and the list did not change when another layer became
+  active. Tools are now matched on the geometry type their inputs take,
+  raster inputs count (with a DEM active, Viewshed and Walking Slope stay
+  listed; with a point layer active, the raster-only tools drop out), and the
+  list follows the active layer.
+- Guided workflow steps show the tool name instead of an internal id such as
+  `planx:preparenetwork`, and a step that cannot open shows a message instead
+  of a Python error.
+- A PlanX tool now styles only its own outputs. It used to decorate every
+  layer that appeared in the project while it ran: a layer the user opened
+  meanwhile, or another tool's result, got PlanX provenance, its field
+  aliases replaced and a graduated style.
+- One NaN or text value in an access score, density or land-use balance field
+  no longer turns the Dashboard cards, the Plan Performance Index, Scenario
+  Snapshot or the Batch Plan Auditor into "nan". Such values are skipped like
+  NULLs.
 
 ## [4.23.2] - 2026-11-13
 
