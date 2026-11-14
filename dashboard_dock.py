@@ -177,8 +177,17 @@ class PlanXDashboardDock(QDockWidget):
     def _on_combo_changed(self, *_args):
         self._update_cards()
 
+    def _selection(self):
+        return tuple(combo.currentData() for combo in self.combos.values())
+
     def _on_layers_changed(self, *_args):
+        # A tool's output landing in the project is auto-selected, and a
+        # removed layer drops out of its combo; the cards follow both, so they
+        # never show a layer that is gone or hide one that just arrived.
+        before = self._selection()
         self._populate_combos()
+        if self._selection() != before:
+            self._update_cards()
 
     def _connect_project(self):
         if self._project_connected:
@@ -228,11 +237,11 @@ class PlanXDashboardDock(QDockWidget):
             candidates = [lyr for lyr in layers if _matches(lyr, role)]
             for lyr in candidates:
                 combo.addItem(lyr.name(), lyr.id())
-            pick = 0
-            if current:
-                pick = max(0, combo.findData(current))
-            elif candidates:
-                pick = 1  # auto-select the first matching layer
+            # Keep the user's pick while it exists; otherwise (first fill, or
+            # the picked layer was removed) take the first matching layer.
+            pick = combo.findData(current) if current else -1
+            if pick < 0:
+                pick = 1 if candidates else 0
             combo.setCurrentIndex(pick)
             combo.blockSignals(False)
 

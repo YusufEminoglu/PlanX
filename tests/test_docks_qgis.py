@@ -538,6 +538,50 @@ def check_dashboard_disconnect():
     _flush()
 
 
+@check("dashboard: cards follow layers added and removed without pressing Refresh")
+def check_dashboard_live_cards():
+    from qgis.core import QgsProject
+    from qgis.PyQt.QtWidgets import QFrame
+    from planx.dashboard_dock import PlanXDashboardDock
+    iface = FakeIface()
+    dock = PlanXDashboardDock(iface)
+    dock.show()
+    _flush()
+
+    def cards():
+        return [w for w in dock.findChildren(QFrame) if w.objectName() == "planxCard" and not w.isHidden()]
+
+    try:
+        if cards():
+            raise AssertionError(f"cards before any PlanX layer: {len(cards())}")
+        first = _layer("access_a", ("score", "n_reach"), [(20.0, 1.0), (40.0, 2.0)])
+        QgsProject.instance().addMapLayer(first)
+        _flush()
+        if dock.combos["access"].currentData() != first.id() or not cards():
+            raise AssertionError("a new access layer was selected but no card appeared until Refresh")
+        second = _layer("access_b", ("score", "n_reach"), [(90.0, 3.0)])
+        QgsProject.instance().addMapLayer(second)
+        _flush()
+        if dock.combos["access"].currentData() != first.id():
+            raise AssertionError("adding a second layer changed the user's selection")
+        QgsProject.instance().removeMapLayer(first.id())
+        _flush()
+        if dock.combos["access"].currentData() != second.id():
+            raise AssertionError("removing the selected layer did not fall back to the other access layer")
+        QgsProject.instance().removeMapLayer(second.id())
+        _flush()
+        if cards():
+            raise AssertionError(f"{len(cards())} card(s) still shown for layers that were removed")
+    finally:
+        dock.teardown()
+        dock.close()
+        dock.deleteLater()
+        QgsProject.instance().clear()
+        _flush()
+        iface.window.deleteLater()
+        _flush()
+
+
 @check("dashboard reachable from a PlanX action; plugin unload leaves nothing behind")
 def check_dashboard_action_and_unload():
     from qgis.core import QgsProject
@@ -635,7 +679,7 @@ def main():
         QgsApplication.processingRegistry().addProvider(PROVIDERS[-1])
 
         for func in (check_settings, check_search, check_contrast, check_live_theme_switch, check_widths,
-                     check_text_and_links, check_dashboard_disconnect,
+                     check_text_and_links, check_dashboard_disconnect, check_dashboard_live_cards,
                      check_dashboard_action_and_unload):
             func()
         if REFUSED:

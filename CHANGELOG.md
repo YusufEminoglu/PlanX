@@ -18,6 +18,11 @@
   stop sent every network snap to a slow fallback. They are now skipped for
   walking, written without geometry by GTFS Import and Transit Frequency
   Map, and counted in the log.
+- **Dashboard cards follow the project.** When a tool's output was added,
+  the PlanX Dashboard selected it but kept showing "No PlanX output layers
+  found yet" until Refresh; when the selected layer was removed, its cards
+  stayed on screen. The cards now update as layers come and go, and removing
+  the selected layer falls back to another matching layer instead of none.
 
 ## [4.23.2] - 2026-11-13
 
