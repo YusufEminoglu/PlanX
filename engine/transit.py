@@ -24,6 +24,7 @@ from __future__ import annotations
 import csv
 import io
 import zipfile
+import zlib
 from datetime import date as _date
 
 import numpy as np
@@ -57,12 +58,29 @@ def parse_time(text) -> int:
     return h * 3600 + m * 60 + s
 
 
+#: What a damaged or unusual zip member raises while it is being read.
+_MEMBER_ERRORS = (csv.Error, zipfile.BadZipFile, zlib.error, EOFError,
+                  NotImplementedError, RuntimeError)
+
+
 def _read_csv(zf: zipfile.ZipFile, name: str):
-    with zf.open(name) as fh:
-        text = io.TextIOWrapper(fh, encoding="utf-8-sig", newline="")
-        for row in csv.DictReader(text):
-            yield {k.strip(): (v.strip() if v is not None else "")
-                   for k, v in row.items() if k is not None}
+    """Rows of one GTFS file as dicts of stripped strings.
+
+    A file that is not UTF-8, a damaged member (CRC error, truncated
+    deflate data), an encrypted member or a broken CSV raises a ValueError
+    that names the file, not a bare codec or zlib message.
+    """
+    try:
+        with zf.open(name) as fh:
+            text = io.TextIOWrapper(fh, encoding="utf-8-sig", newline="")
+            for row in csv.DictReader(text):
+                yield {k.strip(): (v.strip() if v is not None else "")
+                       for k, v in row.items() if k is not None}
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{name} is not UTF-8 text, which GTFS requires "
+                         f"(byte {exc.start}: {exc.reason}) - re-save it as UTF-8")
+    except _MEMBER_ERRORS as exc:
+        raise ValueError(f"could not read {name} from the GTFS zip: {exc}")
 
 
 def _interpolate_stop_times(rows):
@@ -123,6 +141,15 @@ def read_gtfs(path):
         zf = zipfile.ZipFile(path)
     except (OSError, zipfile.BadZipFile) as exc:
         raise ValueError(f"could not open the GTFS zip: {exc}")
+    # Closed on every path, including a refused feed: on Windows a zip left
+    # open by an error kept the file locked, so it could not be replaced or
+    # deleted until QGIS dropped the traceback.
+    with zf:
+        return _parse_gtfs(zf)
+
+
+def _parse_gtfs(zf: zipfile.ZipFile) -> dict:
+    """The body of :func:`read_gtfs`, on an open zip."""
     names = {n.split("/")[-1]: n for n in zf.namelist() if not n.endswith("/")}
     missing = [f for f in REQUIRED_FILES if f not in names]
     if missing:
@@ -216,7 +243,6 @@ def read_gtfs(path):
                 ex = 0
             if sid and d and ex in (1, 2):
                 calendar_dates.append((sid, d, ex))
-    zf.close()
     return {
         "stop_ids": stop_ids, "stop_names": stop_names,
         "stop_lat": np.asarray(lat), "stop_lon": np.asarray(lon),

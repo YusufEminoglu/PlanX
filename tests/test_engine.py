@@ -1100,6 +1100,7 @@ except ValueError:
 # Synthetic feed: R1 A->B->C every 30 min 07:00-09:30 (10 min per hop),
 # R2 C->D at 08:25 and 09:25 (10 min ride). Weekday service Jan-Dec 2026,
 # with 2026-07-07 cancelled by a calendar_dates exception.
+import shutil  # noqa: E402
 import tempfile  # noqa: E402
 import zipfile  # noqa: E402
 
@@ -1176,6 +1177,52 @@ try:
 except ValueError as exc:
     check("gtfs: missing files raise a named error",
           "routes.txt" in str(exc) and "stop_times.txt" in str(exc))
+
+
+# A refused or damaged feed: the zip is closed (Windows keeps an open file
+# locked) and the error names the file instead of a bare codec/zlib message.
+def _gtfs_member_error(stops_bytes, corrupt=False):
+    folder = tempfile.mkdtemp(prefix="planx_gtfs_err_")
+    path = os.path.join(folder, "feed.zip")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr("stops.txt", stops_bytes)
+        for name, body in (("routes.txt", "route_id,route_type\nR,3\n"),
+                           ("trips.txt", "route_id,service_id,trip_id\nR,S,T\n"),
+                           ("stop_times.txt", "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"),
+                           ("calendar.txt", "service_id,monday,start_date,end_date\nS,1,20260101,20261231\n")):
+            zf.writestr(name, body)
+    if corrupt:
+        with open(path, "rb") as handle:
+            raw = handle.read()
+        at = raw.index(b"Alpha")
+        with open(path, "wb") as handle:
+            handle.write(raw[:at] + b"Alphb" + raw[at + 5:])
+    error = None
+    try:
+        transit.read_gtfs(path)
+    except ValueError as exc:
+        error = exc  # keep the traceback alive, as QGIS does after a failed run
+    except Exception as exc:  # noqa: BLE001 - recorded as a failed check
+        error = TypeError(f"{type(exc).__name__}: {exc}")
+    removed = True
+    try:
+        os.remove(path)
+    except OSError:
+        removed = False
+    shutil.rmtree(folder, ignore_errors=True)
+    return error, removed
+
+
+_err_latin, _rm_latin = _gtfs_member_error("stop_id,stop_name,stop_lat,stop_lon\nA,Caf\xe9,41,29\n".encode("latin-1"))
+check("gtfs: a stops.txt that is not UTF-8 names the file and the encoding",
+      isinstance(_err_latin, ValueError) and not isinstance(_err_latin, UnicodeDecodeError)
+      and "stops.txt" in str(_err_latin) and "UTF-8" in str(_err_latin))
+_err_crc, _rm_crc = _gtfs_member_error(b"stop_id,stop_name,stop_lat,stop_lon\nA,Alpha,41,29\n", corrupt=True)
+check("gtfs: a damaged member (bad CRC) is a ValueError naming stops.txt",
+      type(_err_crc) is ValueError and "stops.txt" in str(_err_crc))
+_err_missing, _rm_missing = _gtfs_member_error(b"stop_id,stop_lat,stop_lon\n")
+check("gtfs: a refused feed leaves the zip closed, so the file can be deleted at once",
+      _err_missing is not None and _rm_latin and _rm_crc and _rm_missing)
 
 check("gtfs: Monday runs", transit.active_services(feed, "20260706") == {"WK"})
 check("gtfs: Sunday empty", transit.active_services(feed, "20260705") == set())
