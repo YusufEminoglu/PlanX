@@ -2,6 +2,10 @@
 """GTFS Import & Service Stats: stops, routes and a validated feed summary."""
 from __future__ import annotations
 
+import math
+
+import numpy as np
+
 from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsFeature,
@@ -20,8 +24,35 @@ from .base import GROUP_TRANSIT, INT, PlanXAlgorithm, STRING
 from ..engine import transit
 
 
-def load_feed(path: str, day_text: str, feedback):
-    """Shared front door: parse the feed and resolve the service day."""
+def transit_stop_geometry(gtfs, index):
+    """The WGS84 point of stop ``index``, or None when stops.txt gives it no
+    position (allowed for generic nodes and boarding areas). Such a stop is
+    written with no geometry rather than as a point built from NaN."""
+    lon, lat = float(gtfs["stop_lon"][index]), float(gtfs["stop_lat"][index])
+    if not (math.isfinite(lon) and math.isfinite(lat)):
+        return None
+    return QgsGeometry.fromPointXY(QgsPointXY(lon, lat))
+
+
+def report_unplaced_stops(gtfs, feedback):
+    """Tell the user how many stops carry no coordinates."""
+    lon, lat = gtfs["stop_lon"], gtfs["stop_lat"]
+    count = int(len(lon) - np.count_nonzero(np.isfinite(lon) & np.isfinite(lat)))
+    if count:
+        feedback.pushInfo(
+            f"{count} stop(s) in stops.txt have no coordinates (generic nodes "
+            "or boarding areas are allowed without them); they are written "
+            "without geometry and cannot be walked to.")
+    return count
+
+
+def load_feed(path: str, day_text: str, feedback, allow_overnight: bool = False):
+    """Shared front door: parse the feed and resolve the service day.
+
+    A day with no service of its own is refused, unless ``allow_overnight``
+    (the clock-time tools) and the previous day's night trips still run on
+    it: a weekday-only feed has Friday's 25:10 bus early on Saturday.
+    """
     try:
         gtfs = transit.read_gtfs(path)
     except ValueError as exc:
@@ -39,6 +70,11 @@ def load_feed(path: str, day_text: str, feedback):
     except ValueError as exc:
         raise QgsProcessingException(f"GTFS: {exc}")
     if not services:
+        if allow_overnight and next(transit.overnight_trips(gtfs, day), None) is not None:
+            feedback.pushWarning(
+                f"No service of its own runs on {day}; only the previous day's "
+                "trips still running after midnight are counted.")
+            return gtfs, day, services
         raise QgsProcessingException(
             f"No service runs on {day} - pick another date (calendar spans "
             "differ per feed).")
@@ -114,8 +150,13 @@ class GtfsImportAlgorithm(PlanXAlgorithm):
         day_text = self.parameterAsString(parameters, self.DAY, context)
         gtfs, day, services = load_feed(path, day_text, feedback)
 
-        freq = transit.stop_frequencies(gtfs, day, window=(0, 30 * 3600))
+        # Every departure of this service day's own trips, including the
+        # ones listed after 30:00; the previous day's night trips belong to
+        # that day's summary, not to this one.
+        freq = transit.stop_frequencies(gtfs, day, window=(0, 7 * 24 * 3600),
+                                        carry_overnight=False)
 
+        report_unplaced_stops(gtfs, feedback)
         crs = QgsCoordinateReferenceSystem("EPSG:4326")
         s_fields = self.make_fields(
             ("stop_id", STRING), ("name", STRING), ("departures", INT),
@@ -125,8 +166,9 @@ class GtfsImportAlgorithm(PlanXAlgorithm):
             QgsWkbTypes.Type.Point, crs)
         for i, sid in enumerate(gtfs["stop_ids"]):
             feat = QgsFeature(s_fields)
-            feat.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(
-                float(gtfs["stop_lon"][i]), float(gtfs["stop_lat"][i]))))
+            stop_geometry = transit_stop_geometry(gtfs, i)
+            if stop_geometry is not None:
+                feat.setGeometry(stop_geometry)
             feat.setAttributes([sid, gtfs["stop_names"][i],
                                 int(freq["departures"][i]),
                                 int(freq["n_routes"][i])])

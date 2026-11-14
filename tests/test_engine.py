@@ -4219,14 +4219,16 @@ check("gravity power: zero intrazonal cost floored -> intrazonal 80 of 100, not 
 
 
 # GTFS: untimed intermediate stops are interpolated between timepoints.
-def _gtfs_zip(stop_times_rows, header="trip_id,arrival_time,departure_time,stop_id,stop_sequence"):
+def _gtfs_zip(stop_times_rows, header="trip_id,arrival_time,departure_time,stop_id,stop_sequence",
+              extra_trips=()):
     buf = _io.BytesIO()
     with _zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("stops.txt", "stop_id,stop_name,stop_lat,stop_lon\n"
                     "A,A,41,29\nB,B,41.001,29\nC,C,41.002,29\n")
         zf.writestr("routes.txt", "route_id,route_short_name,route_type\nR,1,3\n")
         zf.writestr("trips.txt", "route_id,service_id,trip_id\n"
-                    + "".join(f"R,S,T{i}\n" for i in range(4)))
+                    + "".join(f"R,S,T{i}\n" for i in range(4))
+                    + "".join(f"R,S,{t}\n" for t in extra_trips))
         zf.writestr("calendar.txt", "service_id,monday,tuesday,wednesday,thursday,friday,"
                     "saturday,sunday,start_date,end_date\nS,1,1,1,1,1,0,0,20260101,20261231\n")
         zf.writestr("stop_times.txt", header + "\n" + stop_times_rows)
@@ -4253,6 +4255,54 @@ _feed_dist = transit.read_gtfs(_gtfs_zip(
     _rows_dist, "trip_id,arrival_time,departure_time,stop_id,stop_sequence,shape_dist_traveled"))
 check("GTFS: B interpolated on shape_dist_traveled (2 of 10) -> 07:02:00",
       len(_feed_dist["stop_times"]["T0"]) == 3 and _feed_dist["stop_times"]["T0"][1][0] == 25320)
+
+# GTFS: a night trip of Monday's service listed at 24:50-25:30 runs at
+# 00:50-01:30 on Tuesday's clock. T0-T3 are Monday-to-Friday day trips at
+# 07:00-07:45; N0 is the night trip. Service Mon-Fri, so Sunday night has none.
+_rows_night = _rows_even + "N0,24:50:00,24:50:00,A,1\nN0,25:10:00,25:10:00,B,2\nN0,25:30:00,25:30:00,C,3\n"
+_feed_night = transit.read_gtfs(_gtfs_zip(_rows_night, extra_trips=("N0",)))
+_fr_tue = transit.stop_frequencies(_feed_night, "20260106", (0, 2 * 3600))
+check("GTFS overnight: Monday's 24:50 trip departs A and B in Tuesday 00:00-02:00",
+      int(_fr_tue["departures"][0]) == 1 and int(_fr_tue["departures"][1]) == 1
+      and int(_fr_tue["departures"][2]) == 0 and _fr_tue["route_trips"] == {"R": 1})
+_fr_tue_own = transit.stop_frequencies(_feed_night, "20260106", (0, 2 * 3600), carry_overnight=False)
+check("GTFS overnight: carry_overnight=False counts the day's own trips only",
+      int(_fr_tue_own["departures"].sum()) == 0)
+_fr_mon = transit.stop_frequencies(_feed_night, "20260105", (0, 2 * 3600))
+check("GTFS overnight: Monday 00:00-02:00 has nothing (no Sunday service)",
+      int(_fr_mon["departures"].sum()) == 0)
+_fr_mon_late = transit.stop_frequencies(_feed_night, "20260105", (24 * 3600, 26 * 3600))
+check("GTFS overnight: the night trip still counts at 24:00-26:00 of its own day",
+      int(_fr_mon_late["departures"][0]) == 1 and int(_fr_mon_late["departures"][1]) == 1)
+_fr_tue_day = transit.stop_frequencies(_feed_night, "20260106", (7 * 3600, 8 * 3600))
+check("GTFS overnight: Tuesday's own day trips unchanged (4 at A, 07:00-08:00)",
+      int(_fr_tue_day["departures"][0]) == 4)
+_pats_tue, _sp_tue = transit.compile_day(_feed_night, "20260106")
+_arr_tue = transit.earliest_arrival(_pats_tue, _sp_tue, 3, {0: 40 * 60}, max_transfers=0)
+check("GTFS overnight: RAPTOR from A at 00:40 Tuesday rides the night trip to C at 01:30",
+      close(_arr_tue[2], 5400.0))
+_pats_tue0, _sp_tue0 = transit.compile_day(_feed_night, "20260106", carry_overnight=False)
+_arr_tue0 = transit.earliest_arrival(_pats_tue0, _sp_tue0, 3, {0: 40 * 60}, max_transfers=0)
+check("GTFS overnight: without the carry-over the first ride to C is the 07:10 trip",
+      close(_arr_tue0[2], 7 * 3600 + 600))
+_rf_tue = ptal.route_frequencies(_feed_night, transit.active_services(_feed_night, "20260106"),
+                                 (0, 2 * 3600), overnight=transit.overnight_trips(_feed_night, "20260106"))
+check("PTAL overnight: route R departs A once in Tuesday 00:00-02:00 (0.5 per hour)",
+      0 in _rf_tue and close(_rf_tue[0]["R"], 0.5))
+_g_nan = graphs.build_node_graph([np.array([[0.0, 0.0], [1.0, 0.0]]), np.array([[1.0, 0.0], [2.0, 0.0]])])
+_nan_xy = np.array([[0.9, 0.1], [np.nan, np.nan], [1.9, 0.1]])
+_snapped = graphs.nearest_nodes(_g_nan, _nan_xy)
+check("nearest_nodes: a NaN point keeps the result aligned and the others snap normally",
+      len(_snapped) == 3 and tuple(_g_nan.node_xy[_snapped[0]]) == (1.0, 0.0)
+      and tuple(_g_nan.node_xy[_snapped[2]]) == (2.0, 0.0))
+try:
+    _tr_nan = transit.walking_transfers(np.array([[0.0, 0.0], [np.nan, np.nan], [50.0, 0.0]]), 100.0, 1.0)
+    check("walking_transfers: a stop without coordinates gets no transfers, the others still pair up",
+          _tr_nan[1] == [] and [o for o, _ in _tr_nan[0]] == [2] and close(_tr_nan[0][0][1], 50.0))
+except ValueError as _exc:
+    check(f"walking_transfers: a stop without coordinates gets no transfers ({_exc})", False)
+check("GTFS: previous_day crosses a month and a year",
+      transit.previous_day("20260301") == "20260228" and transit.previous_day("20260101") == "20251231")
 
 
 # Cancel: no uninitialised rows, and a clean signal.

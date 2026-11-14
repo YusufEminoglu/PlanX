@@ -160,7 +160,7 @@ class TransitAccessAlgorithm(PlanXAlgorithm):
         departure_samples = self.parameterAsInt(parameters, self.DEPARTURE_SAMPLES, context)
         self.require_projected(network, "Street network")
 
-        gtfs, day, _services = load_feed(path, day_text, feedback)
+        gtfs, day, _services = load_feed(path, day_text, feedback, allow_overnight=True)
         dep_sec = dep_hour * 3600.0
         speed = speed_kmh / 3.6  # m/s
         max_walk_sec = max_walk_min * 60.0
@@ -188,7 +188,9 @@ class TransitAccessAlgorithm(PlanXAlgorithm):
         stop_nodes = graphs.nearest_nodes(graph, stop_xy)
         snap_off = np.hypot(stop_xy[:, 0] - graph.node_xy[stop_nodes, 0],
                             stop_xy[:, 1] - graph.node_xy[stop_nodes, 1]) / per_unit
-        far = snap_off > (max_walk_sec * speed)
+        # A stop without coordinates (GTFS generic nodes, boarding areas)
+        # cannot be walked to: treat it like a stop off the network.
+        far = ~np.isfinite(snap_off) | (snap_off > (max_walk_sec * speed))
         if np.all(far):
             raise QgsProcessingException(
                 "No GTFS stop lies near the street network - are the feed "

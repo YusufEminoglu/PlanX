@@ -25,7 +25,7 @@ from qgis.core import (
 from . import _units
 from .alg_gtfs_import import load_feed
 from .base import DOUBLE, GROUP_TRANSIT, INT, PlanXAlgorithm, STRING
-from ..engine import graphs, paths, ptal
+from ..engine import graphs, paths, ptal, transit
 
 #: Stops routed per Dijkstra batch.
 _BATCH = 128
@@ -65,7 +65,8 @@ class PTALAlgorithm(PlanXAlgorithm):
             "for bus and tram, 12 for rail and metro, walked on the street "
             "network - is a service access point. Each route counts once, at "
             "its nearest stop, with its frequency in the analysis window "
-            "(TfL: 08:15-09:15). Waiting time = half the headway plus a "
+            "(TfL: 08:15-09:15; a night trip listed at 25:10 under the "
+            "previous day's service counts at 01:10). Waiting time = half the headway plus a "
             "reliability allowance (2 min bus, 0.75 min rail and tram); "
             "equivalent doorstep frequency EDF = 30 / (walk + wait). Per mode "
             "the best route counts in full and every other one at half; the "
@@ -147,8 +148,10 @@ class PTALAlgorithm(PlanXAlgorithm):
             raise QgsProcessingException("The window must end after it starts.")
         self.require_projected(network, "Street network")
 
-        gtfs, day, services = load_feed(path, day_text, feedback)
-        stop_routes = ptal.route_frequencies(gtfs, services, (w0 * 3600.0, w1 * 3600.0))
+        gtfs, day, services = load_feed(path, day_text, feedback, allow_overnight=True)
+        stop_routes = ptal.route_frequencies(
+            gtfs, services, (w0 * 3600.0, w1 * 3600.0),
+            overnight=transit.overnight_trips(gtfs, day))
         route_mode = {rid: ptal.mode_class(info.get("type", 3))
                       for rid, info in gtfs["routes"].items()}
         n_served = len(stop_routes)
@@ -187,7 +190,8 @@ class PTALAlgorithm(PlanXAlgorithm):
             s_nodes = graphs.nearest_nodes(graph, s_xy)
             s_snap = np.hypot(s_xy[:, 0] - graph.node_xy[s_nodes, 0],
                               s_xy[:, 1] - graph.node_xy[s_nodes, 1]) / per_unit / m_per_min
-            far = s_snap > max_catch
+            # A stop without coordinates cannot be walked to.
+            far = ~np.isfinite(s_snap) | (s_snap > max_catch)
             if np.all(far):
                 raise QgsProcessingException(
                     "No served stop lies within a catchment of the street network - "

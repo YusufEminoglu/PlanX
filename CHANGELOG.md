@@ -1,5 +1,24 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **Night trips across midnight.** A trip the feed lists at 25:10 under
+  Monday's service runs at 01:10 on Tuesday, but Transit Frequency Map, PTAL
+  and Transit Travel-Time Access only read the chosen day's own services, so
+  a 00:00-02:00 window or a 00:30 departure missed it. The previous day's
+  trips still running after midnight are now carried onto the chosen day's
+  clock. A day with no service of its own (Saturday on a weekday-only feed)
+  is no longer refused when such night trips run on it; the run warns
+  instead. GTFS Import keeps its per-service-day summary and now counts that
+  day's own trips after 30:00 as well.
+- **GTFS stops without coordinates.** GTFS allows generic nodes and boarding
+  areas with no position. Transit Travel-Time Access stopped with a Python
+  error ("cannot convert float NaN to integer") on such a feed, and one such
+  stop sent every network snap to a slow fallback. They are now skipped for
+  walking, written without geometry by GTFS Import and Transit Frequency
+  Map, and counted in the log.
+
 ## [4.23.2] - 2026-11-13
 
 - Source code and issue tracker links (repository, tracker) now point to the public GitLab repository: https://gitlab.com/geophilo1/planx

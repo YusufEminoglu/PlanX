@@ -8,8 +8,6 @@ from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsFeature,
     QgsFeatureSink,
-    QgsGeometry,
-    QgsPointXY,
     QgsProcessing,
     QgsProcessingException,
     QgsProcessingParameterFeatureSink,
@@ -20,7 +18,7 @@ from qgis.core import (
 )
 
 from .base import DOUBLE, GROUP_TRANSIT, INT, PlanXAlgorithm, STRING
-from .alg_gtfs_import import load_feed
+from .alg_gtfs_import import load_feed, report_unplaced_stops, transit_stop_geometry
 from ..engine import transit
 
 
@@ -50,7 +48,9 @@ class TransitFrequencyAlgorithm(PlanXAlgorithm):
             "first active day) and the window - the morning peak "
             "(07:00-09:00) is the classic choice; a departure is counted "
             "when a vehicle leaves the stop within the window (final "
-            "arrivals do not count).\n\n"
+            "arrivals do not count). The window is clock time on that day: "
+            "a night trip the feed lists at 25:10 under the previous day's "
+            "service counts at 01:10.\n\n"
             "Outputs:\n"
             "- Stops (WGS84 points) with departures, departures/hour, mean "
             "headway in minutes and the number of distinct routes - style "
@@ -107,10 +107,11 @@ class TransitFrequencyAlgorithm(PlanXAlgorithm):
         if end_h <= start_h:
             raise QgsProcessingException(
                 "The window end must be after its start.")
-        gtfs, day, _services = load_feed(path, day_text, feedback)
+        gtfs, day, _services = load_feed(path, day_text, feedback, allow_overnight=True)
         freq = transit.stop_frequencies(
             gtfs, day, window=(start_h * 3600.0, end_h * 3600.0))
 
+        report_unplaced_stops(gtfs, feedback)
         crs = QgsCoordinateReferenceSystem("EPSG:4326")
         s_fields = self.make_fields(
             ("stop_id", STRING), ("name", STRING), ("departures", INT),
@@ -120,8 +121,9 @@ class TransitFrequencyAlgorithm(PlanXAlgorithm):
             QgsWkbTypes.Type.Point, crs)
         for i, sid in enumerate(gtfs["stop_ids"]):
             feat = QgsFeature(s_fields)
-            feat.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(
-                float(gtfs["stop_lon"][i]), float(gtfs["stop_lat"][i]))))
+            stop_geometry = transit_stop_geometry(gtfs, i)
+            if stop_geometry is not None:
+                feat.setGeometry(stop_geometry)
             feat.setAttributes([
                 sid, gtfs["stop_names"][i], int(freq["departures"][i]),
                 round(float(freq["per_hour"][i]), 3),

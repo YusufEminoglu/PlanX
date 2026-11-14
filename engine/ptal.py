@@ -105,24 +105,33 @@ def mode_parameters(mode, bus_catch=BUS_CATCHMENT_MIN, rail_catch=RAIL_CATCHMENT
     return bus_catch, bus_rel
 
 
-def route_frequencies(gtfs, services, window):
+def route_frequencies(gtfs, services, window, overnight=()):
     """Departures per hour of every route at every stop within ``window``.
 
     Returns ``{stop_pos: {route_id: per_hour}}``. A departure is a stop_time
     that leaves the stop (a trip's last call does not count), the same rule
-    :func:`transit.stop_frequencies` uses.
+    :func:`transit.stop_frequencies` uses. ``overnight`` takes the previous
+    day's trips still running after midnight, already on this day's clock
+    (``transit.overnight_trips(gtfs, day)``), so a night bus listed at 25:10
+    counts in a 00:00-02:00 window.
     """
     lo, hi = float(window[0]), float(window[1])
     if hi <= lo:
         raise ValueError("the analysis window must end after it starts")
     hours = (hi - lo) / 3600.0
     counts = {}
-    for tid, (rid, sid) in gtfs["trips"].items():
-        if sid not in services:
-            continue
-        st = gtfs["stop_times"].get(tid)
-        if not st:
-            continue
+
+    def own_trips():
+        for tid, (rid, sid) in gtfs["trips"].items():
+            if sid not in services:
+                continue
+            st = gtfs["stop_times"].get(tid)
+            if st:
+                yield rid, st
+        for _tid, rid, st in overnight:
+            yield rid, st
+
+    for rid, st in own_trips():
         last = len(st) - 1
         for i, (_arr, dep, pos) in enumerate(st):
             if i == last:

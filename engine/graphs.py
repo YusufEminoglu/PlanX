@@ -131,18 +131,33 @@ def build_node_graph(polylines, tolerance: float = 0.01, costs=None,
 
 
 def nearest_nodes(graph: NodeGraph, points: np.ndarray) -> np.ndarray:
-    """Snap (M, 2) points to their nearest graph node. Returns int32 ids."""
-    pts = np.asarray(points, dtype=np.float64)
+    """Snap (M, 2) points to their nearest graph node. Returns int32 ids.
+
+    A point with a NaN or infinite coordinate (a GTFS stop without a
+    position, say) has no nearest node; it gets node 0 so the result stays
+    aligned with ``points``, and callers that can meet such points must
+    test the coordinates themselves. One such point used to send the whole
+    query to the slow pure-Python loop, because SciPy's KD-tree refuses
+    non-finite input.
+    """
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+    out = np.zeros(len(pts), dtype=np.int32)
+    finite = np.isfinite(pts).all(axis=1)
+    if not finite.any():
+        return out
+    query = pts[finite]
     try:
         from scipy.spatial import cKDTree
-        _, idx = cKDTree(graph.node_xy).query(pts)
-        return idx.astype(np.int32)
+        _, idx = cKDTree(graph.node_xy).query(query)
+        out[finite] = np.asarray(idx, dtype=np.int32)
+        return out
     except Exception:
-        out = np.empty(len(pts), dtype=np.int32)
+        found = np.empty(len(query), dtype=np.int32)
         nodes = graph.node_xy
-        for i, p in enumerate(pts):
+        for i, p in enumerate(query):
             d2 = (nodes[:, 0] - p[0]) ** 2 + (nodes[:, 1] - p[1]) ** 2
-            out[i] = int(np.argmin(d2))
+            found[i] = int(np.argmin(d2))
+        out[finite] = found
         return out
 
 

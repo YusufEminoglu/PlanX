@@ -14,7 +14,10 @@ layers:
   and re-boarding at the same stop).
 
 GTFS times can exceed 24:00:00 (services past midnight): all times are
-plain seconds since midnight of the service day, never datetimes.
+plain seconds since midnight of the service day, never datetimes. A trip of
+the previous service day that is still running after midnight (a 25:10 stop
+time) happens at 01:10 on the day analysed; the window and timetable views
+carry those trips over, shifted back by 24 hours (:func:`overnight_trips`).
 """
 from __future__ import annotations
 
@@ -244,6 +247,61 @@ def active_services(gtfs, day: str) -> set:
     return active
 
 
+DAY_SECONDS = 86400
+
+
+def previous_day(day: str) -> str:
+    """The calendar day before ``day`` ('YYYYMMDD')."""
+    day = str(day)
+    try:
+        d = _date(int(day[:4]), int(day[4:6]), int(day[6:8]))
+    except (ValueError, IndexError):
+        raise ValueError(f"not a GTFS date (YYYYMMDD): '{day}'")
+    return _date.fromordinal(d.toordinal() - 1).strftime("%Y%m%d")
+
+
+def overnight_trips(gtfs, day: str):
+    """Trips of the previous service day still running on ``day``.
+
+    GTFS counts a trip's times from noon minus 12 h of the day its service
+    runs, so a trip of Monday's service that stops at 25:10:00 is at the
+    stop at 01:10 on Tuesday. Yields ``(trip_id, route_id, stop_times)``
+    with every time shifted back by 24 hours onto ``day``'s clock, for the
+    trips of the previous day's services that reach 24:00:00 or later.
+    Calls before midnight become negative and so stay outside any window
+    or departure on ``day``.
+    """
+    services = active_services(gtfs, previous_day(day))
+    if not services:
+        return
+    for tid, (rid, sid) in gtfs["trips"].items():
+        if sid not in services:
+            continue
+        st = gtfs["stop_times"].get(tid)
+        if not st or max(st[-1][0], st[-1][1]) < DAY_SECONDS:
+            continue
+        yield tid, rid, [(arr - DAY_SECONDS, dep - DAY_SECONDS, pos)
+                         for (arr, dep, pos) in st]
+
+
+def day_trips(gtfs, day: str, carry_overnight: bool = True):
+    """``(trip_id, route_id, stop_times)`` running on ``day``'s clock.
+
+    The trips of ``day``'s own services, plus (``carry_overnight``) the
+    previous day's trips still running after midnight, shifted onto this
+    day's clock by :func:`overnight_trips`.
+    """
+    services = active_services(gtfs, day)
+    for tid, (rid, sid) in gtfs["trips"].items():
+        if sid not in services:
+            continue
+        st = gtfs["stop_times"].get(tid)
+        if st:
+            yield tid, rid, st
+    if carry_overnight:
+        yield from overnight_trips(gtfs, day)
+
+
 def first_service_day(gtfs) -> str:
     """A day the feed actually runs: the earliest calendar start whose
     weekday is served (falling back to the first added exception date)."""
@@ -270,17 +328,21 @@ def first_service_day(gtfs) -> str:
     return best
 
 
-def stop_frequencies(gtfs, day: str, window=(6 * 3600, 22 * 3600)):
+def stop_frequencies(gtfs, day: str, window=(6 * 3600, 22 * 3600),
+                     carry_overnight: bool = True):
     """Departures per stop within ``window`` (seconds) on ``day``.
 
     A departure is any stop_time that leaves the stop (the trip's final
-    arrival does not count). Returns dict with per-stop arrays aligned to
-    ``stop_ids``: ``departures``, ``per_hour``, ``headway_min`` (mean
+    arrival does not count). The window is clock time on ``day``: with
+    ``carry_overnight`` a previous-day trip still running after midnight
+    counts where its 24:00+ times fall (25:10 counts at 01:10). Pass
+    ``carry_overnight=False`` for the trips of ``day``'s own services only
+    (a per-service-day summary). Returns dict with per-stop arrays aligned
+    to ``stop_ids``: ``departures``, ``per_hour``, ``headway_min`` (mean
     scheduled gap = window / departures; 0 where no service) and
     ``n_routes`` (distinct routes serving the stop in the window), plus
     ``route_trips``: route_id -> trips touching the window.
     """
-    services = active_services(gtfs, day)
     lo, hi = float(window[0]), float(window[1])
     if hi <= lo:
         raise ValueError("window end must be after window start")
@@ -288,12 +350,7 @@ def stop_frequencies(gtfs, day: str, window=(6 * 3600, 22 * 3600)):
     deps = np.zeros(n, dtype=np.int64)
     routes_at = [set() for _ in range(n)]
     route_trips = {}
-    for tid, (rid, sid) in gtfs["trips"].items():
-        if sid not in services:
-            continue
-        st = gtfs["stop_times"].get(tid)
-        if not st:
-            continue
+    for _tid, rid, st in day_trips(gtfs, day, carry_overnight):
         touched = False
         for i, (arr, dep, pos) in enumerate(st):
             if i == len(st) - 1:
@@ -317,21 +374,20 @@ def stop_frequencies(gtfs, day: str, window=(6 * 3600, 22 * 3600)):
     }
 
 
-def compile_day(gtfs, day: str):
+def compile_day(gtfs, day: str, carry_overnight: bool = True):
     """Compile the timetable of ``day`` into RAPTOR patterns.
 
     Returns ``(patterns, stop_patterns)``: ``patterns`` is a list of dicts
     with ``stops`` (tuple of stop positions), ``arr`` and ``dep`` -
     (n_trips, n_stops) arrays sorted by first departure; ``stop_patterns``
     maps a stop position to a list of (pattern index, position on it).
+    With ``carry_overnight`` the previous day's trips still running after
+    midnight are included on this day's clock, so a 00:30 departure can
+    catch a night trip that the feed lists under yesterday's service.
     """
-    services = active_services(gtfs, day)
     grouped = {}
-    for tid, (rid, sid) in gtfs["trips"].items():
-        if sid not in services:
-            continue
-        st = gtfs["stop_times"].get(tid)
-        if not st or len(st) < 2:
+    for _tid, rid, st in day_trips(gtfs, day, carry_overnight):
+        if len(st) < 2:
             continue
         seq = tuple(pos for (_, _, pos) in st)
         arr = [a for (a, _, _) in st]
@@ -351,17 +407,26 @@ def compile_day(gtfs, day: str):
 
 
 def walking_transfers(stop_xy, max_distance, speed_m_s=1.3333):
-    """Build a grid-indexed stop-to-stop walking transfer graph."""
-    xy = np.asarray(stop_xy, dtype=float)
+    """Build a grid-indexed stop-to-stop walking transfer graph.
+
+    A stop without a finite position (GTFS allows generic nodes and
+    boarding areas with no coordinates) has no walking transfers.
+    """
+    xy = np.asarray(stop_xy, dtype=float).reshape(-1, 2)
     radius = float(max_distance)
     if radius <= 0:
         return {}
+    placed = np.isfinite(xy).all(axis=1)
     cells = {}
     for index, point in enumerate(xy):
+        if not placed[index]:
+            continue
         key = (int(np.floor(point[0] / radius)), int(np.floor(point[1] / radius)))
         cells.setdefault(key, []).append(index)
     transfers = {index: [] for index in range(len(xy))}
     for index, point in enumerate(xy):
+        if not placed[index]:
+            continue
         key = (int(np.floor(point[0] / radius)), int(np.floor(point[1] / radius)))
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):

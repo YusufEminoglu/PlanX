@@ -173,6 +173,81 @@ def _write_gtfs(path, stops_lonlat):
             archive.writestr(name, body)
 
 
+def _write_night_gtfs(path, stops_lonlat):
+    """Weekday feed: two day trips, a night trip of the same service at
+    25:10-25:20, and a generic node (location_type 3) with no coordinates,
+    which GTFS allows."""
+    stops = "".join(f"S{i},Stop {i},{lat:.7f},{lon:.7f},0\n"
+                    for i, (lon, lat) in enumerate(stops_lonlat))
+    text = {
+        "stops.txt": "stop_id,stop_name,stop_lat,stop_lon,location_type\n" + stops
+                     + "G1,Generic node,,,3\n",
+        "routes.txt": "route_id,route_short_name,route_long_name,route_type\nR1,1,Line 1,3\n",
+        "trips.txt": "route_id,service_id,trip_id\nR1,WK,T1\nR1,WK,T2\nR1,WK,NT\n",
+        "stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"
+                          "T1,08:30:00,08:30:00,S0,1\nT1,08:40:00,08:40:00,S1,2\n"
+                          "T2,09:00:00,09:00:00,S0,1\nT2,09:10:00,09:10:00,S1,2\n"
+                          "NT,25:10:00,25:10:00,S0,1\nNT,25:20:00,25:20:00,S1,2\n",
+        "calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,"
+                        "start_date,end_date\nWK,1,1,1,1,1,0,0,20260101,20261231\n",
+    }
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, body in text.items():
+            archive.writestr(name, body)
+
+
+def test_gtfs_overnight_and_unplaced_stops(tmp):
+    from qgis.core import QgsCoordinateReferenceSystem, QgsCoordinateTransform
+    x0, y0 = 500000.0, 4540000.0
+    xf = QgsCoordinateTransform(QgsCoordinateReferenceSystem("EPSG:32635"),
+                                QgsCoordinateReferenceSystem("EPSG:4326"), QgsProject.instance())
+    stops = [xf.transform(QgsPointXY(x0, y0)), xf.transform(QgsPointXY(x0 + 60, y0 + 60))]
+    feed = os.path.join(tmp, "night_feed.zip")
+    _write_night_gtfs(feed, [(p.x(), p.y()) for p in stops])
+
+    # Saturday 2026-03-07 00:00-02:00: Friday's 25:10 trip runs at 01:10.
+    fb = Feedback()
+    try:
+        res = run("planx:transitfrequency", {
+            "FILE": feed, "DAY": "20260307", "START": 0.0, "END": 2.0,
+            "OUT_STOPS": "memory:", "OUT_ROUTES": "memory:"}, fb)
+        deps = {f["stop_id"]: f["departures"] for f in res["OUT_STOPS"].getFeatures()}
+        detail = f"departures={deps}; warnings={fb.warnings}"
+        ok = deps.get("S0") == 1 and deps.get("S1") == 0
+    except QgsProcessingException as exc:
+        ok, detail = False, f"raised: {exc}"
+    check("transit frequency: Friday's 25:10 night trip counts at 01:10 on Saturday", ok, detail)
+
+    fb = Feedback()
+    res = run("planx:gtfsimport", {"FILE": feed, "DAY": "20260306",
+                                   "OUT_STOPS": "memory:", "OUT_ROUTES": "memory:"}, fb)
+    layer = res["OUT_STOPS"]
+    layer.updateExtents()
+    ext = layer.extent()
+    geoms = {f["stop_id"]: f.geometry() for f in layer.getFeatures()}
+    unplaced = geoms.get("G1")
+    finite = all(math.isfinite(v) for v in (ext.xMinimum(), ext.yMinimum(), ext.xMaximum(), ext.yMaximum()))
+    check("GTFS import: a stop without coordinates is written with no geometry; the extent stays finite",
+          layer.featureCount() == 3 and finite and (unplaced is None or unplaced.isNull()),
+          f"extent={ext.toString()}; G1={unplaced.asWkt() if unplaced is not None else None}")
+    deps = {f["stop_id"]: f["departures"] for f in layer.getFeatures()}
+    check("GTFS import: counts the day's own night trip once and reports stops without coordinates",
+          deps.get("S0") == 3 and any("no coordinates" in m for m in fb.infos), f"departures={deps}")
+
+    gnet = lines("EPSG:32635", GRID, origin=(x0, y0), scale=20.0)
+    origins = points("EPSG:32635", [(x0 + 5, y0 + 5)])
+    demand = points("EPSG:32635", [(x0 + 55, y0 + 55)])
+    fb = Feedback()
+    try:
+        res = run("planx:transitaccess", {
+            "FILE": feed, "DAY": "20260302", "DEPARTURE": 8.4, "NETWORK": gnet,
+            "ORIGINS": origins, "DEMAND": demand, "OUT_DEMAND": "memory:"}, fb)
+        ok, detail = res["OUT_DEMAND"].featureCount() == 1, ""
+    except Exception as exc:  # noqa: BLE001 - a raw Python error is the finding
+        ok, detail = False, f"{type(exc).__name__}: {exc}"
+    check("transit access runs on a feed with a stop that has no coordinates", ok, detail)
+
+
 # --------------------------------------------------------------------------- #
 def test_attributes_preserved():
     """Input attributes, NULL included, reach every output type (kills M3)."""
@@ -596,6 +671,7 @@ def main():
         lambda: test_cancel_raises(tmp), test_feet_crs, test_friendly_errors, test_one_line_extent,
         test_legend_direction, test_space_syntax_and_service_area_styling,
         test_aliases_and_amenity_names, test_tags, lambda: test_no_gdal_window_errors(tmp),
+        lambda: test_gtfs_overnight_and_unplaced_stops(tmp),
     ]
     for test in tests:
         try:
