@@ -71,7 +71,7 @@ units, so a network prepared in metres keeps every cost in metres.
 
 ## 📖 Documentation
 
-**[Reference manual](https://geophilo.com/planx/manual.html)** — 84 algorithms in 19 tool groups. Every algorithm is documented with theoretical background, mathematical formulation (378 numbered display equations), complete parameter tables, output field descriptions, QGIS symbolization guidance, interpretation guides, and academic references (451 entries, 344 with DOIs). The manual has search, a collapsible sidebar and a dark mode, and every tool's Help button in the Processing dialog and the PlanX Studio dock opens its own section.
+**[Reference manual](https://geophilo.com/planx/manual.html)** — 84 algorithms in 19 tool groups. Every algorithm is documented with theoretical background, mathematical formulation (377 numbered display equations), complete parameter tables, output field descriptions, QGIS symbolization guidance, interpretation guides, and academic references (451 entries, 344 with DOIs). The manual has search, a collapsible sidebar and a dark mode, and every tool's Help button in the Processing dialog and the PlanX Studio dock opens its own section.
 
 **[Practical Guide — applied workflows & screenshots](https://geophilo.com/planx/guide/)** — the companion to the manual above: a **real 4-panel screenshot of every algorithm** (input data, parameters used, raw output, styled output), produced by running the PlanX engine headless in QGIS on **real open data for Utrecht, Netherlands** — OpenStreetMap, the Dutch BAG building register (32,812 buildings with build year), CBS neighbourhood and postcode statistics, the AHN national height model and the national GTFS feed. Each algorithm also gets a step-by-step workflow and interpretation notes.
 
