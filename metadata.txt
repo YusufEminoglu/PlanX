@@ -41,6 +41,7 @@ hasProcessingProvider=yes
 plugin_dependencies=
 license=GPL-3.0-or-later
 changelog=
+    4.25.0 - On networks with one-way streets, trips are measured from the place to the facility or stop (Nearest Facility, Access Score, Facility Adequacy, Capacitated Allocation and Siting, Facility Location, Green Access, PTAL); junction degree counts streets that enter one-way; equity measures ignore units with no population and treat tied ranks as one group; buildings with 0 storeys or 0 m height use the default in Spacematrix and Frontal Area Index.
     4.24.0 - GTFS trips past midnight (25:10 and later) count on the day they run in Transit Frequency, PTAL and Transit Travel-Time Access; GTFS Import counts trips after 30:00; stops without coordinates and non-UTF-8 or damaged feeds get clear handling; Dashboard cards follow layers as they are added or removed; the Studio active-layer filter matches geometry types and raster inputs; tools style only their own outputs; NaN or text values no longer show as nan.
     4.23.2 - Source code and issue tracker links now point to the public GitLab repository (https://gitlab.com/geophilo1/planx).
     4.23.1 - Seismic damage probabilities: a single design level or building type given with an array of ground motions (or the reverse) no longer raises a shape error or mixes values across buildings; intensities, levels and types are broadcast per building. Results for inputs with matching shapes are unchanged.
