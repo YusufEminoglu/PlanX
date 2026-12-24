@@ -4412,6 +4412,16 @@ check("one-way crossroads: degree 4 at the centre, 1 at each end",
 check("degrees without one-way streets equal the CSR row lengths",
       np.array_equal(gw.degrees(), np.diff(gw.indptr)))
 
+_line = [np.array(c, dtype=float) for c in (
+    [[0, 0], [1, 0]], [[1, 0], [2, 0]], [[1, 0], [0, 0]], [[2, 0], [1, 0]])]
+check("degree: a street drawn once per direction counts once (1, 2, 1)",
+      graphs.build_node_graph(_line, directions=[1, 1, 1, 1]).degrees().tolist() == [1, 2, 1]
+      and graphs.build_node_graph(_line[:2] * 2, directions=[1, 1, -1, -1]).degrees().tolist() == [1, 2, 1])
+check("degree: two-way parallels and one-way parallels in one direction count one by one",
+      graphs.build_node_graph(_line).degrees().tolist() == [2, 4, 2]
+      and graphs.build_node_graph(_line, directions=[1, 1, -1, -1]).degrees().tolist() == [2, 4, 2]
+      and graphs.build_node_graph(_line, directions=[1, 1, 0, 0]).degrees().tolist() == [2, 4, 2])
+
 # A -> B is 1 long and one-way; the way back round the block is 3 long.
 _block = [np.array(c, dtype=float) for c in (
     [[0, 0], [1, 0]], [[1, 0], [1, 1]], [[1, 1], [0, 1]], [[0, 1], [0, 0]])]
@@ -4442,6 +4452,8 @@ check("P90/P10: infinite, not 0, when P10 is 0",
 check("concentration: units of equal rank give 0 in either order",
       close(equity.concentration_index([1, 3], rank=[1, 1]), 0.0)
       and close(equity.concentration_index([3, 1], rank=[1, 1]), 0.0))
+check("concentration: all-zero values give 0, as the Gini does",
+      close(equity.concentration_index([0, 0, 0], rank=[1, 2, 3]), 0.0) and close(equity.gini([0, 0, 0]), 0.0))
 check("concentration: an empty unit in a tie changes nothing",
       close(equity.concentration_index([9, 1, 3], rank=[1, 1, 2], w=[0, 1, 1]),
             equity.concentration_index([1, 3], rank=[1, 2])))

@@ -76,7 +76,9 @@ class PTALAlgorithm(PlanXAlgorithm):
             "places to rate - typically a 100 m grid of points or address "
             "points. GTFS route_type decides the mode: metro, rail and "
             "monorail take the rail catchment; tram and light rail the bus "
-            "catchment with rail reliability; everything else is bus.\n\n"
+            "catchment with rail reliability; everything else is bus. One-way "
+            "rules of the network (dir_code from Prepare Network) apply to "
+            "the walk too, so prepare a walking network as two-way.\n\n"
             "How to read the results\n"
             "- ptal is the band, ptal_ai the index behind it, ptal_rank the "
             "band as 0-8 for styling. 0 means no service within the "
@@ -169,7 +171,10 @@ class PTALAlgorithm(PlanXAlgorithm):
         graph, _polylines, _feats = self.network_graph(network, use_prepared_costs=False)
         per_unit = _units.GroundUnits(crs, xform_ctx).scale(network.sourceExtent())
         m_per_min = speed_kmh * 1000.0 / 60.0
-        walk_min = graph.adj_cost / per_unit / m_per_min
+        # Searched outward from the stops on the turned graph: the minutes are
+        # those of the walk to the stop.
+        inbound = graph.turned()
+        walk_min = inbound.adj_cost / per_unit / m_per_min
 
         o_xy, o_feats = self.source_points(origins, crs, xform_ctx)
         o_nodes = graphs.nearest_nodes(graph, o_xy)
@@ -196,12 +201,12 @@ class PTALAlgorithm(PlanXAlgorithm):
                 raise QgsProcessingException(
                     "No served stop lies within a catchment of the street network - "
                     "are the feed and the network from the same city?")
-            # Walking is two-way: a search outward from each stop gives the walk
-            # from every node to it.
+            # On the turned graph, a search outward from each stop gives the
+            # walk from every node to it, one-way rules included.
             for b in range(0, len(served), _BATCH):
                 if feedback.isCanceled():
                     break
-                dist = paths.many_to_many(graph.indptr, graph.adj_node, walk_min,
+                dist = paths.many_to_many(inbound.indptr, inbound.adj_node, walk_min,
                                           graph.num_nodes, s_nodes[b:b + _BATCH],
                                           cutoff=max_catch)
                 at_o = dist[:, o_nodes] + o_snap[None, :]

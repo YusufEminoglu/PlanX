@@ -785,6 +785,33 @@ def test_siting_costs_run_to_the_facility():
           row["ok_c1"] == 1 and _near(row["d_c1"], 100), f"ok={row['ok_c1']} d={row['d_c1']}")
 
 
+def test_ptal_walks_to_the_stop(tmp):
+    """At 6 km/h the stop is 1 minute away and the way back takes 3."""
+    from qgis.core import QgsCoordinateReferenceSystem, QgsCoordinateTransform
+    net, home, _school, ox, oy = _one_way_block()
+    xf = QgsCoordinateTransform(QgsCoordinateReferenceSystem("EPSG:32635"),
+                                QgsCoordinateReferenceSystem("EPSG:4326"), QgsProject.instance())
+    stop = xf.transform(QgsPointXY(ox + 100, oy))
+    feed = os.path.join(tmp, "one_stop.zip")
+    _write_gtfs(feed, [(stop.x(), stop.y()), (stop.x() + 0.1, stop.y())])  # the second stop is out of reach
+    res = run("planx:ptal", {"FILE": feed, "DAY": "20260302", "WINDOW_START": 8.0, "WINDOW_END": 9.0,
+                             "NETWORK": net, "ORIGINS": home, "WALK_SPEED": 6.0, "BUS_CATCHMENT": 2.0,
+                             "RAIL_CATCHMENT": 2.0, "BUS_RELIABILITY": 2.0, "OUTPUT": "memory:"})
+    row = next(res["OUTPUT"].getFeatures())
+    # Two departures an hour: wait 15 + 2 minutes, walk 1, so EDF = 30 / 18.
+    check("PTAL: the walk goes to the stop, 1 minute, inside the 2-minute catchment",
+          row["n_saps"] == 1 and _near(row["ptal_ai"], 30 / 18), f"saps={row['n_saps']} ai={row['ptal_ai']}")
+
+
+def test_help_names_the_direction():
+    from qgis.core import QgsApplication as App
+    help_of = lambda name: App.processingRegistry().algorithmById(f"planx:{name}").shortHelpString()
+    check("service areas: the help says which way the search runs",
+          "outward from the facility" in help_of("serviceareas"))
+    check("PTAL: the help says that one-way rules apply to the walk",
+          "prepare a walking network as two-way" in help_of("ptal"))
+
+
 def test_one_way_crossroads():
     crs, ox, oy = "EPSG:32635", 500000.0, 4500000.0
     net = lines(crs, [[(-50, 0), (0, 0)], [(0, 50), (0, 0)], [(0, -50), (0, 0)], [(0, 0), (50, 0)]],
@@ -841,7 +868,15 @@ def test_p90_p10_without_a_value():
                                      "OUT_POINTS": "memory:", "OUT_SUMMARY": "memory:"}, feedback)
     ratio = next(res["OUT_SUMMARY"].getFeatures())["p90_p10"]
     check("access equity: P90/P10 is NULL, not 0, when P10 is 0", _is_null(ratio), f"{ratio}")
-    check("access equity: the log says why", any("undefined (P10 is 0)" in m for m in feedback.infos))
+    check("access equity: the log says why", any("undefined (P10 is 0 or below)" in m for m in feedback.infos))
+    pts = points("EPSG:32635", [(500000.0 + i, 4500000.0) for i in range(4)],
+                 attrs=[[str(i), float(i - 2)] for i in range(4)])
+    feedback = Feedback()
+    res = run("planx:accessequity", {"INPUT": pts, "VALUE_FIELD": "pop",
+                                     "OUT_POINTS": "memory:", "OUT_SUMMARY": "memory:"}, feedback)
+    ratio = next(res["OUT_SUMMARY"].getFeatures())["p90_p10"]
+    check("access equity: a negative P10 gives the same reason",
+          _is_null(ratio) and any("P10 is 0 or below" in m for m in feedback.infos), f"{ratio}")
 
 
 def main():
@@ -860,6 +895,7 @@ def main():
         test_aliases_and_amenity_names, test_tags, lambda: test_no_gdal_window_errors(tmp),
         lambda: test_gtfs_overnight_and_unplaced_stops(tmp), lambda: test_unrelated_layer_untouched(tmp),
         test_costs_run_to_the_facility, test_siting_costs_run_to_the_facility,
+        lambda: test_ptal_walks_to_the_stop(tmp), test_help_names_the_direction,
         test_one_way_crossroads, test_gravity_counts_opportunities,
         test_zero_storeys_and_heights, test_p90_p10_without_a_value,
     ]

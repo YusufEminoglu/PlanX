@@ -70,10 +70,25 @@ class NodeGraph:
 
         The CSR rows hold only the ways *out* of a node, so counting them
         made a crossroads lose every street that enters it one-way.
+
+        A one-way line and an opposing one-way line between the same two
+        nodes are the two directions of one street and count once. Two-way
+        parallels, and parallels in the same direction, count one by one.
         """
         n = self.num_nodes
-        return (np.bincount(self.edge_from, minlength=n)
-                + np.bincount(self.edge_to, minlength=n)).astype(np.int32)
+        a, b = self.edge_from.astype(np.int64), self.edge_to.astype(np.int64)
+        count = np.bincount(a, minlength=n) + np.bincount(b, minlength=n)
+        one_way = (self.edge_direction != 0) & (a != b)
+        if one_way.any():
+            a, b = a[one_way], b[one_way]
+            up = (a < b) == (self.edge_direction[one_way] > 0)
+            pair, inverse = np.unique(np.minimum(a, b) * n + np.maximum(a, b),
+                                      return_inverse=True)
+            ups = np.bincount(inverse.ravel(), up, len(pair)).astype(np.int64)
+            twice = np.minimum(ups, np.bincount(inverse.ravel(), minlength=len(pair)) - ups)
+            np.subtract.at(count, pair // n, twice)
+            np.subtract.at(count, pair % n, twice)
+        return count.astype(np.int32)
 
     def turned(self) -> "NodeGraph":
         """The same graph with every arc turned round (edge ids unchanged).

@@ -276,6 +276,8 @@ def gini_from_lorenz(pop_share, value_share):
     """
     p = np.asarray(pop_share, dtype=float)
     lz = np.asarray(value_share, dtype=float)
+    if lz.size == 0 or lz[-1] <= 0:
+        return 0.0  # nothing to share out: no inequality, as in gini()
     return float(1.0 - np.sum((p[1:] - p[:-1]) * (lz[1:] + lz[:-1])))
 
 

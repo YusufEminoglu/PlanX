@@ -221,7 +221,7 @@ class AccessEquityAlgorithm(PlanXAlgorithm):
             return equity.share_above(xv, pov_thr, wv)
 
         def p90_p10(xv, wv):
-            """The ratio, or None (NULL) when P10 is 0 and it has no value."""
+            """The ratio, or None (NULL) when P10 is 0 or below: no meaningful value."""
             ratio = equity.percentile_ratio(xv, wv)
             return round(ratio, 3) if math.isfinite(ratio) else None
 
@@ -261,7 +261,7 @@ class AccessEquityAlgorithm(PlanXAlgorithm):
             f"Population {pops.sum():g} over {len(vals)} units. "
             f"Mean value {mean_all:g}."))
         ratio_all = p90_p10(vals, pops)
-        ratio_text = "undefined (P10 is 0)" if ratio_all is None else f"{ratio_all:.2f}"
+        ratio_text = "undefined (P10 is 0 or below)" if ratio_all is None else f"{ratio_all:.2f}"
         feedback.pushInfo(self.tr(
             f"Gini {equity.gini(vals, pops):.3f}  |  Theil T {t_tot:.3f}  |  "
             f"P90/P10 {ratio_text}  |  "
