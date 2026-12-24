@@ -1,5 +1,30 @@
 # Changelog
 
+## [Unreleased]
+
+Results change on networks with one-way streets; two-way networks give the same costs.
+
+### Fixed
+- One-way streets and direction-dependent costs: Nearest Facility, Access Score, Facility Adequacy, Capacitated
+  Allocation, Capacitated Siting, Facility Location, Green Access and PTAL cost the trip from the place to the
+  facility or stop. They measured the opposite trip.
+- Nearest Facility route lines run from the demand point to the facility, on every network.
+- Junction degree counts every street at the junction, including those that enter it one-way. Two one-way lines in
+  opposite directions between the same two junctions count as one street. Degree, junction type, intersection density,
+  cul-de-sac counts, the junctions used for walkability and the dead-end count of Prepare Network change with it.
+- Equity measures ignore units with no population: Atkinson, median, P90/P10 and quantile classes.
+- The concentration index treats tied ranks as one group, so the order of the rows no longer matters. It is 0, not 1,
+  when all values are zero.
+- P90/P10 is NULL, with the reason in the log, when P10 is 0 or below. It was reported as 0.
+- `n_opps` counts the opportunities themselves, not the network nodes they share.
+- Spacematrix and Frontal Area Index use the default for buildings with 0 storeys or 0 m height, and the log gives
+  their number.
+
+### Changed
+- Help: Service Areas says that the search runs outward from the facility. PTAL says that one-way rules apply to the
+  walk, so a walking network should be prepared as two-way.
+- README: 377 numbered equations, as in the manual.
+
 ## [4.24.0] - 2026-11-14
 
 ### Fixed
