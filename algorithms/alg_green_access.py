@@ -147,6 +147,9 @@ class GreenAccessAlgorithm(PlanXAlgorithm):
                     pops[i] = 0.0
 
         # one multi-source Dijkstra per hierarchy class
+        # (outward from the greens on the turned graph: the cost of the walk to
+        # the green, not of the way back)
+        inbound = graph.turned()
         per_class = []
         for min_ha, max_dist in classes:
             qual = np.where(g_area >= min_ha * 10000.0)[0]
@@ -157,7 +160,7 @@ class GreenAccessAlgorithm(PlanXAlgorithm):
                     "covers nobody."))
                 continue
             dist, label = paths.multi_source_offset(
-                graph.indptr, graph.adj_node, graph.adj_cost,
+                inbound.indptr, inbound.adj_node, inbound.adj_cost,
                 graph.num_nodes, g_nodes[qual], g_snap[qual])
             per_class.append(dist[d_nodes])
         feedback.pushInfo(self.tr(

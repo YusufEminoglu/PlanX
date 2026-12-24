@@ -157,7 +157,10 @@ class CapacitatedAllocationAlgorithm(PlanXAlgorithm):
         feedback.pushInfo(self.tr(
             f"Computing network distances: {len(f_feats)} facilities x "
             f"{len(d_feats)} demand points (catchment {max_cost:g})..."))
-        dist = paths.many_to_many(graph.indptr, graph.adj_node, graph.adj_cost,
+        # Outward from the facilities on the turned graph: the cost of the trip
+        # from the demand to the facility, not of the way back.
+        inbound = graph.turned()
+        dist = paths.many_to_many(inbound.indptr, inbound.adj_node, inbound.adj_cost,
                                   graph.num_nodes, f_nodes, cutoff=max_cost,
                                   cancel=feedback.isCanceled)
         D = dist[:, d_nodes]

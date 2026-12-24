@@ -708,11 +708,11 @@ def _near(value, target, share=0.005):
     return not _is_null(value) and abs(float(value) - target) <= share * abs(target)
 
 
-def test_costs_run_to_the_facility():
+def _one_way_block():
     """A -> B is 100 m and one-way; from B back to A it is 300 m round the block.
 
-    The person lives at A and the facility is at B, so the trip is 100 m. The
-    search from the facility used to report the 300 m of the way back.
+    The person lives at A and the facility is at B, so the trip is 100 m; a
+    search outward from the facility reads the 300 m of the way back.
     """
     crs, ox, oy = "EPSG:32635", 500000.0, 4500000.0
     net = lines(crs, [[(0, 0), (100, 0)], [(100, 0), (100, 100)], [(100, 100), (0, 100)], [(0, 100), (0, 0)]],
@@ -721,7 +721,11 @@ def test_costs_run_to_the_facility():
     home = points(crs, [(ox, oy)], attrs=[["home", 10.0]])
     school = points(crs, [(ox + 100, oy)], fields="fid_:string&field=cap:double",
                     attrs=[["school", 20.0]], name="school")
+    return net, home, school, ox, oy
 
+
+def test_costs_run_to_the_facility():
+    net, home, school, ox, _oy = _one_way_block()
     res = run("planx:nearestfacility", {
         "NETWORK": net, "DEMAND": home, "FACILITIES": school, "FACILITY_ID": "fid_",
         "OUTPUT": "memory:", "ROUTES": "memory:", "SUMMARY": "memory:"})
@@ -745,6 +749,40 @@ def test_costs_run_to_the_facility():
     check("facility adequacy: home is covered, 100 m from the school, 20 places for 10 people",
           row["covered"] == 1 and _near(row["net_cost"], 100) and _near(row["fca_access"], 2.0),
           f"covered={row['covered']} cost={row['net_cost']} fca={row['fca_access']}")
+
+
+def test_siting_costs_run_to_the_facility():
+    """The 200 m catchment holds the 100 m trip, not the 300 m way back."""
+    net, home, school, ox, oy = _one_way_block()
+    res = run("planx:capacitatedallocation", {
+        "NETWORK": net, "DEMAND": home, "POP_FIELD": "pop", "FACILITIES": school, "FACILITY_ID": "fid_",
+        "CAPACITY_FIELD": "cap", "MAX_COST": 200.0, "OUT_DEMAND": "memory:", "OUT_FACILITIES": "memory:"})
+    row = next(res["OUT_DEMAND"].getFeatures())
+    check("capacitated allocation: home is assigned to the school, 100 m away",
+          row["status"] == "Assigned" and _near(row["net_cost"], 100), f"{row['status']} {row['net_cost']}")
+
+    res = run("planx:capacitatedsiting", {
+        "NETWORK": net, "DEMAND": home, "POP_FIELD": "pop", "CANDIDATES": school, "CANDIDATE_ID": "fid_",
+        "CAPACITY_FIELD": "cap", "P": 1, "MAX_COST": 200.0,
+        "OUT_SITES": "memory:", "OUT_ALLOCATION": "memory:", "OUT_UNCOVERED": "memory:"})
+    costs = [f["net_cost"] for f in res["OUT_ALLOCATION"].getFeatures()]
+    check("capacitated siting: home is served by the site, 100 m away",
+          len(costs) == 1 and _near(costs[0], 100) and res["OUT_UNCOVERED"].featureCount() == 0,
+          f"costs={costs} uncovered={res['OUT_UNCOVERED'].featureCount()}")
+
+    res = run("planx:facilitylocation", {
+        "NETWORK": net, "DEMAND": home, "POP_FIELD": "pop", "CANDIDATES": school, "CANDIDATE_ID": "fid_",
+        "METHOD": 0, "P": 1, "RADIUS": 200.0, "OUT_SITES": "memory:", "OUT_ASSIGN": "memory:"})
+    row = next(res["OUT_ASSIGN"].getFeatures())
+    check("facility location: home is covered by the site, 100 m away",
+          row["covered"] == 1 and _near(row["net_cost"], 100), f"covered={row['covered']} cost={row['net_cost']}")
+
+    park = polygons("EPSG:32635", [(ox + 90, oy - 10, ox + 110, oy + 10)], "gid:string", [["park"]])
+    res = run("planx:greenaccess", {"NETWORK": net, "DEMAND": home, "POP_FIELD": "pop", "GREENS": park,
+                                    "HIERARCHY": "0.01=200", "OUT_DEMAND": "memory:", "OUT_SUMMARY": "memory:"})
+    row = next(res["OUT_DEMAND"].getFeatures())
+    check("green access: the park is 100 m away, inside its 200 m",
+          row["ok_c1"] == 1 and _near(row["d_c1"], 100), f"ok={row['ok_c1']} d={row['d_c1']}")
 
 
 def test_one_way_crossroads():
@@ -821,7 +859,8 @@ def main():
         test_legend_direction, test_space_syntax_and_service_area_styling,
         test_aliases_and_amenity_names, test_tags, lambda: test_no_gdal_window_errors(tmp),
         lambda: test_gtfs_overnight_and_unplaced_stops(tmp), lambda: test_unrelated_layer_untouched(tmp),
-        test_costs_run_to_the_facility, test_one_way_crossroads, test_gravity_counts_opportunities,
+        test_costs_run_to_the_facility, test_siting_costs_run_to_the_facility,
+        test_one_way_crossroads, test_gravity_counts_opportunities,
         test_zero_storeys_and_heights, test_p90_p10_without_a_value,
     ]
     for test in tests:

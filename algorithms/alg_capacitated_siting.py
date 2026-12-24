@@ -213,7 +213,10 @@ class CapacitatedSitingAlgorithm(PlanXAlgorithm):
             f"Computing network distances: {len(sources)} sites x "
             f"{len(d_feats)} demand points (catchment {max_cost:g})..."))
 
-        dist = paths.many_to_many(graph.indptr, graph.adj_node, graph.adj_cost,
+        # Outward from the facilities on the turned graph: the cost of the trip
+        # from the demand to the facility, not of the way back.
+        inbound = graph.turned()
+        dist = paths.many_to_many(inbound.indptr, inbound.adj_node, inbound.adj_cost,
                                   graph.num_nodes, sources, cutoff=max_cost,
                                   cancel=feedback.isCanceled)
         D = dist[:, d_nodes]
