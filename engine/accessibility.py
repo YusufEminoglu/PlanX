@@ -130,15 +130,22 @@ class AccessAccumulator:
         self.ratios = []
         self.catchment_pop = []
 
-    def add_block(self, cost_dest_by_origin, supply):
-        """Costs shaped (block, n_origins) and the block's supply weights."""
+    def add_block(self, cost_dest_by_origin, supply, count=None):
+        """Costs shaped (block, n_origins) and the block's supply weights.
+
+        ``count`` is how many opportunities each destination stands for (1
+        each when omitted); ``n_reached`` adds them up.
+        """
         cost = np.asarray(cost_dest_by_origin, dtype=np.float64)
         supply = np.asarray(supply, dtype=np.float64)
         w = decay(cost, self.kind, self.param, self.cutoff)
         inside = np.isfinite(cost) & (cost <= self.cutoff)
         self.hansen += supply @ w
         self.cumulative += supply @ inside.astype(np.float64)
-        self.n_reached += inside.sum(axis=0)
+        if count is None:
+            self.n_reached += inside.sum(axis=0)
+        else:
+            self.n_reached += np.asarray(count, dtype=np.int64) @ inside.astype(np.int64)
         if cost.size:
             finite = np.where(np.isfinite(cost), cost, np.inf)
             self.nearest = np.minimum(self.nearest, finite.min(axis=0))

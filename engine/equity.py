@@ -64,8 +64,11 @@ def weighted_quantile(x, q, w=None):
 
     Linear interpolation on the cumulative population share evaluated at
     the centre of each unit's mass; clamps outside the sampled range.
+    Units without population are left out: they hold nobody, so the line
+    must not run through their values.
     """
     x, w = _clean(x, w)
+    x, w = x[w > 0], w[w > 0]
     order = np.argsort(x, kind="mergesort")
     x, w = x[order], w[order]
     total = w.sum()
@@ -78,10 +81,14 @@ def weighted_quantile(x, q, w=None):
 
 
 def percentile_ratio(x, w=None, hi=0.9, lo=0.1):
-    """Weighted P(hi)/P(lo) ratio (e.g. P90/P10). 0.0 if P(lo) is 0."""
+    """Weighted P(hi)/P(lo) ratio (e.g. P90/P10).
+
+    Infinite when P(lo) is 0: the ratio has no finite value there, and the
+    0.0 returned before read as the most equal result of all.
+    """
     phi = weighted_quantile(x, hi, w)
     plo = weighted_quantile(x, lo, w)
-    return float(phi / plo) if plo > 0 else 0.0
+    return float(phi / plo) if plo > 0 else float("inf")
 
 
 def percentile_rank(x, w=None):
@@ -195,9 +202,11 @@ def atkinson_index(x, w=None, epsilon=1.0):
     (the weighted geometric mean when ``epsilon == 1``). Values are treated
     as a non-negative good (negatives clipped to 0); if any unit has a zero
     value and ``epsilon >= 1`` the index is 1 (the geometric mean collapses).
+    Units without population are left out: a zero value in one of them made
+    0 * log(0), a NaN that came back as 0, perfect equality.
     """
     x, w = _clean(x, w)
-    x = np.clip(x, 0.0, None)
+    x, w = np.clip(x[w > 0], 0.0, None), w[w > 0]
     eps = float(epsilon)
     if eps < 0:
         raise ValueError("epsilon must be >= 0")
@@ -230,12 +239,19 @@ def lorenz_points(x, w=None, rank=None):
     each length ``n + 1`` and starting at the ``(0, 0)`` origin: ``pop_share``
     is the cumulative population share, ``value_share`` the cumulative share
     of the total value. Both end at 1. Values are clipped to non-negative.
+    Units of equal ``rank`` share the mean of their values, so the
+    concentration index does not depend on their order in the layer (average
+    rank of ties: Kakwani, Wagstaff and van Doorslaer 1997).
     """
     x, w = _clean(x, w)
     x = np.clip(x, 0.0, None)
     key = x if rank is None else np.asarray(rank, dtype=float).ravel()
     if key.shape != x.shape:
         raise ValueError("rank and values must have the same length")
+    if rank is not None:
+        tie = np.unique(key, return_inverse=True)[1].ravel()
+        people = np.bincount(tie, w)
+        x = (np.bincount(tie, w * x) / np.where(people > 0, people, 1.0))[tie]
     order = np.argsort(key, kind="mergesort")
     xs, ws = x[order], w[order]
     n = len(xs)

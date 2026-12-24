@@ -81,7 +81,8 @@ class AccessEquityAlgorithm(PlanXAlgorithm):
             "WITHIN, the problem is fine-grained and district-level "
             "policy will miss it.\n"
             "- P90/P10 is the plain-language version ('the best-served "
-            "tenth enjoys 4x the access of the worst-served tenth'); "
+            "tenth enjoys 4x the access of the worst-served tenth'), "
+            "NULL when the worst-served tenth has none at all; "
             "the poverty share names how many people fall below your "
             "chosen line.\n"
             "- On the units layer, pct_rank < 10 marks the structurally "
@@ -219,6 +220,11 @@ class AccessEquityAlgorithm(PlanXAlgorithm):
                 return equity.share_below(xv, pov_thr, wv)
             return equity.share_above(xv, pov_thr, wv)
 
+        def p90_p10(xv, wv):
+            """The ratio, or None (NULL) when P10 is 0 and it has no value."""
+            ratio = equity.percentile_ratio(xv, wv)
+            return round(ratio, 3) if math.isfinite(ratio) else None
+
         def row(scope, xv, wv, theil, btw, wth):
             f = QgsFeature(s_fields)
             f.setAttributes([
@@ -228,7 +234,7 @@ class AccessEquityAlgorithm(PlanXAlgorithm):
                 round(equity.gini(xv, wv), 4), round(theil, 4),
                 round(btw, 4), round(wth, 4),
                 round(equity.coefficient_of_variation(xv, wv), 4),
-                round(equity.percentile_ratio(xv, wv), 3),
+                p90_p10(xv, wv),
                 round(pov_share(xv, wv), 4)])
             return f
 
@@ -254,9 +260,11 @@ class AccessEquityAlgorithm(PlanXAlgorithm):
         feedback.pushInfo(self.tr(
             f"Population {pops.sum():g} over {len(vals)} units. "
             f"Mean value {mean_all:g}."))
+        ratio_all = p90_p10(vals, pops)
+        ratio_text = "undefined (P10 is 0)" if ratio_all is None else f"{ratio_all:.2f}"
         feedback.pushInfo(self.tr(
             f"Gini {equity.gini(vals, pops):.3f}  |  Theil T {t_tot:.3f}  |  "
-            f"P90/P10 {equity.percentile_ratio(vals, pops):.2f}  |  "
+            f"P90/P10 {ratio_text}  |  "
             f"CV {equity.coefficient_of_variation(vals, pops):.3f}"))
         if g_idx >= 0 and t_tot > 0:
             feedback.pushInfo(self.tr(

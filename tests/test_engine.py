@@ -4399,6 +4399,61 @@ check("2SFCA linear: weighted steps conserve supply (sum P_i A_i == 6)",
 
 
 # --------------------------------------------------------------------------- #
+# One-way degrees, turned graph, units without population, opportunity counts
+# --------------------------------------------------------------------------- #
+# A crossroads at (0,0): three streets enter it one-way, one leaves it.
+_cross = [np.array(c, dtype=float) for c in (
+    [[-1, 0], [0, 0]], [[0, 1], [0, 0]], [[0, -1], [0, 0]], [[0, 0], [1, 0]])]
+_oneway = graphs.build_node_graph(_cross, directions=[1, 1, 1, 1])
+_centre = int(graphs.nearest_nodes(_oneway, np.array([[0.0, 0.0]]))[0])
+check("one-way crossroads: degree 4 at the centre, 1 at each end",
+      int(_oneway.degrees()[_centre]) == 4
+      and sorted(_oneway.degrees().tolist()) == [1, 1, 1, 1, 4])
+check("degrees without one-way streets equal the CSR row lengths",
+      np.array_equal(gw.degrees(), np.diff(gw.indptr)))
+
+# A -> B is 1 long and one-way; the way back round the block is 3 long.
+_block = [np.array(c, dtype=float) for c in (
+    [[0, 0], [1, 0]], [[1, 0], [1, 1]], [[1, 1], [0, 1]], [[0, 1], [0, 0]])]
+_gb = graphs.build_node_graph(_block, directions=[1, 0, 0, 0])
+_a, _b = (int(i) for i in graphs.nearest_nodes(_gb, np.array([[0.0, 0.0], [1.0, 0.0]])))
+_t = _gb.turned()
+check("turned graph: from B it gives the cost of A -> B (1), not of B -> A (3)",
+      close(paths.many_to_many(_t.indptr, _t.adj_node, _t.adj_cost, 4, [_b])[0][_a], 1.0)
+      and close(paths.many_to_many(_gb.indptr, _gb.adj_node, _gb.adj_cost, 4, [_b])[0][_a], 3.0))
+_slope = graphs.build_node_graph([np.array([[0.0, 0.0], [1.0, 0.0]])],
+                                 costs=[2.0], reverse_costs=[5.0])
+_ts = _slope.turned()
+check("turned graph: direction-dependent costs change places (2 one way, 5 back)",
+      close(paths.many_to_many(_ts.indptr, _ts.adj_node, _ts.adj_cost, 2, [1])[0][0], 2.0)
+      and close(paths.many_to_many(_ts.indptr, _ts.adj_node, _ts.adj_cost, 2, [0])[0][1], 5.0))
+check("turned graph: a two-way network is returned as it is", gw.turned() is gw)
+
+# The unit with value 0 (or 100) holds nobody: the answer is that of the others.
+check("atkinson: an empty unit with value 0 does not read as equality",
+      close(equity.atkinson_index([0, 1, 2], [0, 1, 1], 1.0), 1 - 2 ** 0.5 / 1.5)
+      and close(equity.atkinson_index([0, 1, 2], [0, 1, 1], 2.0), 1 - (4 / 3) / 1.5))
+check("weighted quantile: an empty unit does not bend the line (P90 of 10, 20 = 20)",
+      close(equity.weighted_quantile([10, 20, 100], 0.9, [1, 1, 0]), 20.0))
+check("P90/P10: an empty unit does not change the ratio (20 / 10)",
+      close(equity.percentile_ratio([10, 20, 100], [1, 1, 0]), 2.0))
+check("P90/P10: infinite, not 0, when P10 is 0",
+      math.isinf(equity.percentile_ratio([0, 1, 2, 3])))
+check("concentration: units of equal rank give 0 in either order",
+      close(equity.concentration_index([1, 3], rank=[1, 1]), 0.0)
+      and close(equity.concentration_index([3, 1], rank=[1, 1]), 0.0))
+check("concentration: an empty unit in a tie changes nothing",
+      close(equity.concentration_index([9, 1, 3], rank=[1, 1, 2], w=[0, 1, 1]),
+            equity.concentration_index([1, 3], rank=[1, 2])))
+
+# Destination 0 stands for two opportunities, destination 1 for one.
+_acc = accessibility.AccessAccumulator(2, [1.0, 1.0], "cumulative", 1.0, 10.0)
+_acc.add_block([[5.0, 5.0], [5.0, 20.0]], [2.0, 1.0], [2, 1])
+check("accessibility: n_reached counts opportunities, not their nodes",
+      _acc.n_reached.tolist() == [3, 2])
+
+
+# --------------------------------------------------------------------------- #
 def _failures():
     return [label for label, ok in CHECKS if not ok]
 

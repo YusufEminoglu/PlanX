@@ -174,7 +174,10 @@ class MultiAmenityAccessAlgorithm(PlanXAlgorithm):
         # 1.33x too long and every threshold 1.33x too strict.
         per_unit = _units.GroundUnits(crs, context.transformContext()).scale(
             network.sourceExtent())
-        walk_m = graph.adj_cost / per_unit
+        # Searched outward from the amenities on the turned graph: the minutes
+        # are those of the walk to the amenity, not of the walk back.
+        inbound = graph.turned()
+        walk_m = inbound.adj_cost / per_unit
         o_xy, o_feats = self.source_points(origins, crs, context.transformContext())
         o_nodes = graphs.nearest_nodes(graph, o_xy)
 
@@ -196,7 +199,7 @@ class MultiAmenityAccessAlgorithm(PlanXAlgorithm):
             a_nodes = np.unique(graphs.nearest_nodes(graph, a_xy))
             feedback.pushInfo(self.tr(
                 f"Category '{layer.name()}': {len(a_xy)} amenities"))
-            dist, _ = paths.multi_source(graph.indptr, graph.adj_node, walk_m,
+            dist, _ = paths.multi_source(inbound.indptr, inbound.adj_node, walk_m,
                                          graph.num_nodes, a_nodes, cutoff=cutoff_m)
             node_min = dist[o_nodes]
             ok = np.isfinite(node_min)

@@ -133,7 +133,10 @@ class FacilityAdequacyAlgorithm(PlanXAlgorithm):
         cap_idx = facilities.fields().lookupField(cap_field)
 
         unique_nodes, first_pos = np.unique(f_nodes, return_index=True)
-        dist, label = paths.multi_source(graph.indptr, graph.adj_node, graph.adj_cost,
+        # People travel to the facility: the searches outward from the
+        # facilities run on the turned graph.
+        inbound = graph.turned()
+        dist, label = paths.multi_source(inbound.indptr, inbound.adj_node, inbound.adj_cost,
                                          graph.num_nodes, unique_nodes, cutoff=max_cost)
 
         def pop_of(feat):
@@ -153,7 +156,7 @@ class FacilityAdequacyAlgorithm(PlanXAlgorithm):
             except (TypeError, ValueError):
                 capacity_values.append(0.0)
         facility_dist = paths.many_to_many(
-            graph.indptr, graph.adj_node, graph.adj_cost, graph.num_nodes,
+            inbound.indptr, inbound.adj_node, inbound.adj_cost, graph.num_nodes,
             f_nodes, cutoff=max_cost,
         )[:, d_nodes]
         decay_weights = np.where(

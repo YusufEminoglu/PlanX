@@ -273,7 +273,7 @@ class PrepareNetworkAlgorithm(PlanXAlgorithm):
         dead_ends = int(np.sum(degree == 1))
         feedback.pushInfo(self.tr(
             f"Prepared network: {len(records)} segments, {graph.num_nodes} nodes, "
-            f"{component_count} weak component(s), {dead_ends} directed dead-end node(s)."
+            f"{component_count} weak component(s), {dead_ends} dead-end node(s)."
         ))
         if component_count > 1:
             feedback.pushWarning(self.tr(

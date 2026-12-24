@@ -691,6 +691,121 @@ def test_no_gdal_window_errors(tmp):
           not window, f"{len(window)} errors, e.g. {window[:1]}")
 
 
+def polygons(crs, rects, fields, attrs, name="polys"):
+    layer = QgsVectorLayer(f"Polygon?crs={crs}&field={fields}", name, "memory")
+    feats = []
+    for rect, values in zip(rects, attrs):
+        f = QgsFeature(layer.fields())
+        f.setGeometry(QgsGeometry.fromRect(QgsRectangle(*rect)))
+        f.setAttributes(values)
+        feats.append(f)
+    layer.dataProvider().addFeatures(feats)
+    layer.updateExtents()
+    return layer
+
+
+def _near(value, target, share=0.005):
+    return not _is_null(value) and abs(float(value) - target) <= share * abs(target)
+
+
+def test_costs_run_to_the_facility():
+    """A -> B is 100 m and one-way; from B back to A it is 300 m round the block.
+
+    The person lives at A and the facility is at B, so the trip is 100 m. The
+    search from the facility used to report the 300 m of the way back.
+    """
+    crs, ox, oy = "EPSG:32635", 500000.0, 4500000.0
+    net = lines(crs, [[(0, 0), (100, 0)], [(100, 0), (100, 100)], [(100, 100), (0, 100)], [(0, 100), (0, 0)]],
+                fields="name:string&field=dir_code:integer",
+                attrs=[["ab", 1], ["b", 0], ["c", 0], ["d", 0]], origin=(ox, oy))
+    home = points(crs, [(ox, oy)], attrs=[["home", 10.0]])
+    school = points(crs, [(ox + 100, oy)], fields="fid_:string&field=cap:double",
+                    attrs=[["school", 20.0]], name="school")
+
+    res = run("planx:nearestfacility", {
+        "NETWORK": net, "DEMAND": home, "FACILITIES": school, "FACILITY_ID": "fid_",
+        "OUTPUT": "memory:", "ROUTES": "memory:", "SUMMARY": "memory:"})
+    cost = next(res["OUTPUT"].getFeatures())["net_cost"]
+    check("nearest facility: the cost is that of the trip to the facility (100 m)", _near(cost, 100), f"{cost}")
+    route = next(res["ROUTES"].getFeatures())
+    first = route.geometry().asPolyline()[0]
+    check("nearest facility: the route runs from the demand along the one-way street",
+          _near(route["length_m"], 100) and abs(first.x() - ox) < 1e-6, f"{route['length_m']}, starts x={first.x() - ox:g}")
+
+    res = run("planx:accessscore", {"ORIGINS": home, "NETWORK": net, "AMENITIES": [school], "SPEED": 6.0,
+                                    "THRESHOLD": 2.0, "THRESHOLDS": "2", "OUTPUT": "memory:"})
+    row = next(res["OUTPUT"].getFeatures())
+    check("access score: 1 minute to the amenity, inside the 2-minute threshold",
+          _near(row["t_school"], 1.0) and row["score"] == 100.0, f"t={row['t_school']} score={row['score']}")
+
+    res = run("planx:facilityadequacy", {
+        "NETWORK": net, "DEMAND": home, "POP_FIELD": "pop", "FACILITIES": school, "FACILITY_ID": "fid_",
+        "CAPACITY_FIELD": "cap", "MAX_COST": 200.0, "FCA_DECAY": 0.0, "OUT_FACILITIES": "memory:", "OUT_DEMAND": "memory:"})
+    row = next(res["OUT_DEMAND"].getFeatures())
+    check("facility adequacy: home is covered, 100 m from the school, 20 places for 10 people",
+          row["covered"] == 1 and _near(row["net_cost"], 100) and _near(row["fca_access"], 2.0),
+          f"covered={row['covered']} cost={row['net_cost']} fca={row['fca_access']}")
+
+
+def test_one_way_crossroads():
+    crs, ox, oy = "EPSG:32635", 500000.0, 4500000.0
+    net = lines(crs, [[(-50, 0), (0, 0)], [(0, 50), (0, 0)], [(0, -50), (0, 0)], [(0, 0), (50, 0)]],
+                fields="name:string&field=dir_code:integer",
+                attrs=[[str(i), 1] for i in range(4)], origin=(ox, oy))
+    res = run("planx:streetmorphology", {"NETWORK": net, "NODES": "memory:", "SUMMARY": "memory:"})
+    centre = [f for f in res["NODES"].getFeatures()
+              if f.geometry().asPoint().distance(QgsPointXY(ox, oy)) < 1e-6][0]
+    check("street morphology: a crossroads of one-way streets is an intersection of degree 4",
+          centre["degree"] == 4 and centre["node_type"] == "intersection", f"{centre['degree']} {centre['node_type']}")
+
+
+def test_gravity_counts_opportunities():
+    crs, ox, oy = "EPSG:32635", 500000.0, 4500000.0
+    net = lines(crs, [[(0, 0), (100, 0)]], origin=(ox, oy))
+    home = points(crs, [(ox, oy)], attrs=[["home", 10.0]])
+    shops = points(crs, [(ox + 100, oy), (ox + 100, oy)], name="shops")
+    res = run("planx:gravityaccess", {"ORIGINS": home, "OPPORTUNITIES": shops, "NETWORK": net, "OUTPUT": "memory:"})
+    row = next(res["OUTPUT"].getFeatures())
+    check("gravity access: two shops at one junction are two opportunities",
+          row["n_opps"] == 2 and row["acc_cum"] == 2.0, f"n_opps={row['n_opps']} acc_cum={row['acc_cum']}")
+
+
+def test_zero_storeys_and_heights():
+    """0 storeys / 0 m is an unknown value, as NULL is: the default applies."""
+    crs, x, y = "EPSG:32635", 500000.0, 4500000.0
+    # Three 20 x 20 m buildings on a 100 x 100 m block.
+    rects = [(x + a, y + 10, x + a + 20, y + 30) for a in (10, 40, 70)]
+    blds = polygons(crs, rects, "storeys:double&field=height:double", [[0.0, 0.0], [NULL, NULL], [2.0, 5.0]])
+    block = polygons(crs, [(x, y, x + 100, y + 100)], "bid:string", [["b"]])
+    feedback = Feedback()
+    res = run("planx:spacematrix", {"BUILDINGS": blds, "LEVELS_FIELD": "storeys", "DEFAULT_LEVELS": 3.0,
+                                    "BLOCKS": block, "OUTPUT": "memory:"}, feedback)
+    row = next(res["OUTPUT"].getFeatures())
+    check("spacematrix: 0 storeys takes the default (400 x (3 + 3 + 2) = 3200 m2, FSI 0.32)",
+          _near(row["gfa_m2"], 3200) and _near(row["fsi"], 0.32), f"gfa={row['gfa_m2']:.1f} fsi={row['fsi']:.4f}")
+    check("spacematrix: the log counts the buildings on the default",
+          any("2 of 3 buildings" in m for m in feedback.infos))
+    feedback = Feedback()
+    res = run("planx:frontalarea", {"BUILDINGS": blds, "HEIGHT_FIELD": "height", "DEFAULT_HEIGHT": 10.0,
+                                    "WIND_DIR": 0.0, "CELL_SIZE": 100.0, "OUTPUT": "memory:"}, feedback)
+    row = next(res["OUTPUT"].getFeatures())
+    check("frontal area: 0 m takes the default (20 x (10 + 10 + 5) / 10000 = 0.05)",
+          _near(row["lambda_f"], 0.05), f"lambda_f={row['lambda_f']:.4f}")
+    check("frontal area: the log counts the buildings on the default",
+          any("2 of 3 buildings" in m for m in feedback.infos))
+
+
+def test_p90_p10_without_a_value():
+    pts = points("EPSG:32635", [(500000.0 + i, 4500000.0) for i in range(4)],
+                 attrs=[[str(i), float(i)] for i in range(4)])
+    feedback = Feedback()
+    res = run("planx:accessequity", {"INPUT": pts, "VALUE_FIELD": "pop",
+                                     "OUT_POINTS": "memory:", "OUT_SUMMARY": "memory:"}, feedback)
+    ratio = next(res["OUT_SUMMARY"].getFeatures())["p90_p10"]
+    check("access equity: P90/P10 is NULL, not 0, when P10 is 0", _is_null(ratio), f"{ratio}")
+    check("access equity: the log says why", any("undefined (P10 is 0)" in m for m in feedback.infos))
+
+
 def main():
     application = QgsApplication([], False)
     application.initQgis()
@@ -706,6 +821,8 @@ def main():
         test_legend_direction, test_space_syntax_and_service_area_styling,
         test_aliases_and_amenity_names, test_tags, lambda: test_no_gdal_window_errors(tmp),
         lambda: test_gtfs_overnight_and_unplaced_stops(tmp), lambda: test_unrelated_layer_untouched(tmp),
+        test_costs_run_to_the_facility, test_one_way_crossroads, test_gravity_counts_opportunities,
+        test_zero_storeys_and_heights, test_p90_p10_without_a_value,
     ]
     for test in tests:
         try:

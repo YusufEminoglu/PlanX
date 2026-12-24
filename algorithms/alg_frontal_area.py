@@ -55,7 +55,8 @@ class FrontalAreaIndexAlgorithm(PlanXAlgorithm):
             "moderate roughness, above 0.3 = strong wind blockage. Wind "
             "direction is the compass bearing the wind comes FROM "
             "(0 = north, 90 = east). Heights come from a numeric field "
-            "(metres) or the default value.\n\n"
+            "(metres; an empty or 0 height takes the default) or the default "
+            "value.\n\n"
             "How to read the results\n"
             "- Run it with the prevailing SUMMER breeze direction: the "
             "map then shows where cooling air can and cannot penetrate. "
@@ -113,6 +114,7 @@ class FrontalAreaIndexAlgorithm(PlanXAlgorithm):
 
         h_idx = source.fields().lookupField(height_field) if height_field else -1
         blds = []   # (geometry, frontal_area, footprint_area)
+        assumed = 0
         index = QgsSpatialIndex()
         for f in source.getFeatures():
             g = f.geometry()
@@ -123,11 +125,16 @@ class FrontalAreaIndexAlgorithm(PlanXAlgorithm):
                 try:
                     h = float(f.attributes()[h_idx])
                 except (TypeError, ValueError):
-                    h = default_h
+                    h = 0.0
             ext_ring, _ = _main_rings(g)
             if ext_ring is None:
                 continue
-            frontal = solar.projected_width(ext_ring, wind_dir) * max(h, 0.0)
+            # A standing building is not 0 m high: 0 (like NULL) means the
+            # height is not known.
+            if not (math.isfinite(h) and h > 0):
+                h = default_h
+                assumed += 1
+            frontal = solar.projected_width(ext_ring, wind_dir) * h
             i = len(blds)
             blds.append((g, frontal, g.area()))
             pf = QgsFeature(i)
@@ -135,6 +142,10 @@ class FrontalAreaIndexAlgorithm(PlanXAlgorithm):
             index.addFeature(pf)
         if not blds:
             raise QgsProcessingException("No usable building polygons.")
+        if assumed:
+            feedback.pushInfo(self.tr(
+                f"{assumed} of {len(blds)} buildings have no height above 0; "
+                f"the default of {default_h:g} m was used for them."))
         extent = QgsRectangle()
         for g, _, _ in blds:
             extent.combineExtentWith(g.boundingBox())

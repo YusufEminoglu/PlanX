@@ -2,6 +2,8 @@
 """Spacematrix Density: GSI / FSI / OSR / L per block."""
 from __future__ import annotations
 
+import math
+
 from qgis.core import (
     QgsFeature,
     QgsFeatureSink,
@@ -61,7 +63,8 @@ class SpacematrixDensityAlgorithm(PlanXAlgorithm):
             "- L: mean number of floors (FSI / GSI)\n"
             "plus building count and a readable Spacematrix class label "
             "(e.g. 'Mid-rise compact').\n\n"
-            "Floor counts come from a numeric field on the buildings; "
+            "Floor counts come from a numeric field on the buildings (an "
+            "empty or 0 count takes the default); "
             "footprints crossing block borders are split by intersection "
             "area. Pair with Morphological Tessellation when no block layer "
             "exists.\n\n"
@@ -118,6 +121,7 @@ class SpacematrixDensityAlgorithm(PlanXAlgorithm):
 
         lvl_idx = buildings.fields().lookupField(levels_field) if levels_field else -1
         bld = []
+        assumed = 0
         index = QgsSpatialIndex()
         for f in buildings.getFeatures():
             g = f.geometry()
@@ -128,12 +132,22 @@ class SpacematrixDensityAlgorithm(PlanXAlgorithm):
                 try:
                     lv = float(f.attributes()[lvl_idx])
                 except (TypeError, ValueError):
+                    lv = 0.0
+                # A standing footprint has at least one floor: 0 (like NULL)
+                # means the count is not known.
+                if not (math.isfinite(lv) and lv > 0):
                     lv = default_levels
+                    assumed += 1
             i = len(bld)
-            bld.append((g, max(0.0, lv)))
+            bld.append((g, lv))
             pf = QgsFeature(i)
             pf.setGeometry(g)
             index.addFeature(pf)
+
+        if assumed:
+            feedback.pushInfo(self.tr(
+                f"{assumed} of {len(bld)} buildings have no floor count above 0; "
+                f"the default of {default_levels:g} was used for them."))
 
         fields = self.make_fields(
             ("b_count", INT), ("fp_m2", DOUBLE), ("gfa_m2", DOUBLE),

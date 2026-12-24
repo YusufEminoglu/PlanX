@@ -51,7 +51,8 @@ class NearestFacilityAlgorithm(PlanXAlgorithm):
             "cost; optional spider (allocation) lines; a per-facility summary "
             "with demand count and mean/max cost - the quickest way to spot "
             "over- and under-served catchments. A cost cutoff of 0 means "
-            "unlimited.\n\n"
+            "unlimited. Costs are those of the trip from the demand point to "
+            "the facility, one-way streets included.\n\n"
             "The optional cost field is a numeric attribute column of the "
             "network layer; assignment then minimises the SUM of that column "
             "along each path instead of metres, so it must be additive per "
@@ -127,6 +128,10 @@ class NearestFacilityAlgorithm(PlanXAlgorithm):
         fid_idx = facilities.fields().lookupField(fac_id_name)
         f_ids = [str(f.attributes()[fid_idx]) for f in f_feats]
 
+        # The trip goes from the demand to the facility, so the search outward
+        # from the facilities runs on the turned graph.
+        inbound = graph.turned()
+
         # Several facilities can share a node: keep the first per node and
         # remap labels afterwards.
         unique_nodes, first_pos = np.unique(f_nodes, return_index=True)
@@ -135,12 +140,12 @@ class NearestFacilityAlgorithm(PlanXAlgorithm):
         pred_node = pred_edge = None
         if req_routes:
             dist, label, pred_node, pred_edge = paths.multi_source_tree(
-                graph.indptr, graph.adj_node, graph.adj_edge, graph.adj_cost,
+                inbound.indptr, inbound.adj_node, inbound.adj_edge, inbound.adj_cost,
                 graph.num_nodes, unique_nodes, cutoff=cutoff
             )
         else:
             dist, label = paths.multi_source(
-                graph.indptr, graph.adj_node, graph.adj_cost,
+                inbound.indptr, inbound.adj_node, inbound.adj_cost,
                 graph.num_nodes, unique_nodes, cutoff=cutoff
             )
 
@@ -209,6 +214,7 @@ class NearestFacilityAlgorithm(PlanXAlgorithm):
 
             if routes_sink is not None and fac:
                 nodes, edges = paths.path_to_root(pred_node, pred_edge, node)
+                nodes, edges = nodes[::-1], edges[::-1]  # drawn as travelled
                 if edges:
                     length_val = float(np.sum(graph.edge_len[edges]))
                     rf = QgsFeature()

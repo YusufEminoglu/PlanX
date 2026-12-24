@@ -66,7 +66,29 @@ class NodeGraph:
         self.adj_cost = cost.astype(np.float64)
 
     def degrees(self) -> np.ndarray:
-        return np.diff(self.indptr).astype(np.int32)
+        """Streets that meet at each node, one-way streets included.
+
+        The CSR rows hold only the ways *out* of a node, so counting them
+        made a crossroads lose every street that enters it one-way.
+        """
+        n = self.num_nodes
+        return (np.bincount(self.edge_from, minlength=n)
+                + np.bincount(self.edge_to, minlength=n)).astype(np.int32)
+
+    def turned(self) -> "NodeGraph":
+        """The same graph with every arc turned round (edge ids unchanged).
+
+        A search outward from a facility on the turned graph gives the cost
+        of travelling TO that facility, which one-way streets and
+        direction-dependent costs make different from the cost of coming
+        from it. A graph without either is returned as it is.
+        """
+        if np.all(self.edge_direction == 0) and np.array_equal(
+                self.edge_cost, self.edge_rev_cost):
+            return self
+        return NodeGraph(self.node_xy, self.edge_to, self.edge_from,
+                         self.edge_cost, self.edge_len,
+                         self.edge_rev_cost, self.edge_direction)
 
 
 def polyline_length(coords: np.ndarray) -> float:

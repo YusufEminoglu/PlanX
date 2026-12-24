@@ -228,6 +228,7 @@ class GravityAccessibilityAlgorithm(PlanXAlgorithm):
         # One search per distinct destination node; supply summed per node.
         uniq, inverse = np.unique(d_nodes, return_inverse=True)
         node_supply = np.bincount(inverse, weights=supply, minlength=len(uniq))
+        node_count = np.bincount(inverse, minlength=len(uniq))
         n_batches = (len(uniq) + _BATCH - 1) // _BATCH
         for b in range(n_batches):
             if feedback.isCanceled():
@@ -235,7 +236,8 @@ class GravityAccessibilityAlgorithm(PlanXAlgorithm):
             chunk = uniq[b * _BATCH:(b + 1) * _BATCH]
             dist = paths.many_to_many(rev_indptr, rev_adj, rev_w, graph.num_nodes,
                                       chunk, cutoff=cutoff)
-            acc.add_block(dist[:, o_nodes], node_supply[b * _BATCH:(b + 1) * _BATCH])
+            block = slice(b * _BATCH, (b + 1) * _BATCH)
+            acc.add_block(dist[:, o_nodes], node_supply[block], node_count[block])
             feedback.setProgress(int(90.0 * (b + 1) / max(1, n_batches)))
         ratios_node = np.asarray(acc.ratios)
         catch_node = np.asarray(acc.catchment_pop)
