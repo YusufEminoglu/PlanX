@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [4.25.0] - 2026-12-24
 
 Results change on networks with one-way streets; two-way networks give the same costs.
 
