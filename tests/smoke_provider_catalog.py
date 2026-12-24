@@ -444,6 +444,37 @@ def test_manual_has_no_leaked_build_markers() -> None:
     assert not orphans, f"Sidebar entries naming no algorithm: {orphans}"
 
 
+#: A whole self-closing element with at least one quoted attribute, such as the
+#: <path d="..."/> KaTeX draws a root sign with. It needs no </...>, so the
+#: vocabulary below does not know its name; a bare '<' in a formula cannot look
+#: like this.
+SELF_CLOSING_TAG = re.compile(r'<[A-Za-z][A-Za-z0-9]*(?:\s+[A-Za-z_:][\w:.-]*="[^"<]*")+\s*/>')
+
+
+def _bare_angle_brackets(text: str) -> list[str]:
+    """Every '<' the HTML parser would read as a tag this document never uses."""
+    vocabulary = {match.group(1).lower() for match in re.finditer(r"</([A-Za-z][A-Za-z0-9]*)>", text)}
+    vocabulary |= MANUAL_VOID_TAGS
+
+    offenders = []
+    for match in re.finditer(r"<([A-Za-z][A-Za-z0-9]*)", text):
+        if match.group(1).lower() in vocabulary or SELF_CLOSING_TAG.match(text, match.start()):
+            continue
+        line = text.count("\n", 0, match.start()) + 1
+        context = text[max(0, match.start() - 45):match.start() + 25].replace("\n", " ")
+        offenders.append(f"line {line}: {match.group(0)!r} in ...{context}...")
+    return offenders
+
+
+def test_bare_angle_bracket_check_catches_what_it_should() -> None:
+    """The manual gate below on known samples, so it cannot go blind."""
+    svg = '<svg viewBox="0 0 4 4"><path d="M1,1l2,2z"/></svg>'
+    assert not _bare_angle_brackets(svg), "A self-closing <path .../> is a tag, not a bare '<'"
+    assert not _bare_angle_brackets(r"\(p < 0.05\)"), "'<' before a space is literal text"
+    for bare in (r"\sigma_{<i}", r"a<path", r"x<y/>", r"i<j d=1/>"):
+        assert len(_bare_angle_brackets(svg + bare)) == 1, f"Bare '<' not caught in {bare!r}"
+
+
 def test_manual_has_no_angle_brackets_the_parser_would_read_as_tags() -> None:
     """A bare '<' followed by a letter is read as the start of a tag. Inside
     LaTeX that silently destroys the formula, because MathJax never receives
@@ -451,21 +482,11 @@ def test_manual_has_no_angle_brackets_the_parser_would_read_as_tags() -> None:
 
     The predicate is data-driven rather than a fixed list of tag names: a '<'
     is flagged only when the name after it is not a tag this document actually
-    uses (plus HTML void elements, which are never closed and so have no
-    </...> to discover them by). A '<' followed by anything else - a space, a
+    uses (plus HTML void elements and complete self-closing elements, which
+    are never closed and so have no </...> to discover them by). A '<' followed by anything else - a space, a
     digit, punctuation, as in \\(p < 0.05\\) - is literal text to the parser
     and is correctly left alone."""
-    text = _manual_text()
-    vocabulary = {match.group(1).lower() for match in re.finditer(r"</([A-Za-z][A-Za-z0-9]*)>", text)}
-    vocabulary |= MANUAL_VOID_TAGS
-
-    offenders = []
-    for match in re.finditer(r"<([A-Za-z][A-Za-z0-9]*)", text):
-        if match.group(1).lower() in vocabulary:
-            continue
-        line = text.count("\n", 0, match.start()) + 1
-        context = text[max(0, match.start() - 45):match.start() + 25].replace("\n", " ")
-        offenders.append(f"line {line}: {match.group(0)!r} in ...{context}...")
+    offenders = _bare_angle_brackets(_manual_text())
     assert not offenders, (
         "Bare '<' that the HTML parser reads as a tag - write &lt; instead, which decodes "
         f"back to '<' before MathJax reads the text: {offenders}"
@@ -609,6 +630,7 @@ GATES = (
     test_manual_processing_id_lines_match_their_anchor,
     test_manual_has_balanced_div_tags,
     test_manual_has_no_leaked_build_markers,
+    test_bare_angle_bracket_check_catches_what_it_should,
     test_manual_has_no_angle_brackets_the_parser_would_read_as_tags,
     test_manual_version_matches_plugin_version,
     test_help_url_host_matches_metadata_homepage,
